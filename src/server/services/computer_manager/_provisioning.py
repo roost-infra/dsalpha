@@ -82,6 +82,11 @@ _UNSEEN = object()
 
 
 class ProvisioningMixin:
+    # Warm asset/skill replays are safe only inside a short window: vault and
+    # connector secrets have no version in the session stamps, so a longer
+    # cache could delay their delivery indefinitely.
+    _ASSET_SYNC_CACHE: dict[tuple[str, str | None], tuple[int | None, str | None, float]] = {}
+
     async def _teardown_machine(self, binding: ComputerBinding) -> None:
         """Only tear down an unused machine whose files are already mirrored.
 
@@ -1171,8 +1176,15 @@ class ProvisioningMixin:
         # Warm sessions still went through the full manifest/upload path on
         # every new thread. The session itself is the cache: once both stamps
         # are current, the asset leg has already produced this exact state.
+        now = time.monotonic()
+        cache_key = (binding.workspace_id, self._session_sandbox_id(session))
+        cached = self._ASSET_SYNC_CACHE.get(cache_key)
         assets_cached = (
-            mcp_version is not None
+            cached is not None
+            and now - cached[2] < 30
+            and cached[0] == mcp_version
+            and cached[1] == skills_signature
+            and mcp_version is not None
             and skills_signature is not None
             and getattr(session, "mcp_config_version", None) == mcp_version
             and getattr(session, "skills_signature", None) == skills_signature
@@ -1185,6 +1197,8 @@ class ProvisioningMixin:
                 binding, user_id, session.sandbox, reusing_sandbox=True
             )
             mark("asset_sync")
+            if synced is not None:
+                self._ASSET_SYNC_CACHE[cache_key] = (mcp_version, skills_signature, now)
         if not session.sandbox:
             return
         restored = await self._maybe_restore_files(binding, session.sandbox)
