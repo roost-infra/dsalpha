@@ -24,6 +24,25 @@ on:
       - deploy/Dockerfile.backend
       - deploy/docker-compose.backend.yml
       - .github/workflows/deploy-backend.yml
+  pull_request:
+    paths:
+      - src/**
+      - server.py
+      - scripts/**
+      - libs/**
+      - mcp_servers/**
+      - plugins/**
+      - workflows/**
+      - migrations/**
+      - alembic.ini
+      - pyproject.toml
+      - uv.lock
+      - cli/**
+      - config*.yaml
+      - agent_config*.yaml
+      - deploy/Dockerfile.backend
+      - deploy/docker-compose.backend.yml
+      - .github/workflows/deploy-backend.yml
   workflow_dispatch:
 
 concurrency:
@@ -72,6 +91,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: production
     steps:
