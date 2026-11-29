@@ -1,0 +1,25 @@
+# Production backend only: the image is built by GitHub Actions and pulled on
+# the host. Storage lives off-host; this file intentionally has no postgres or
+# redis service.
+services:
+  backend:
+    image: ${BACKEND_IMAGE:?BACKEND_IMAGE is required}
+    container_name: dslalpha-backend-1
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    env_file: /opt/langalpha/.env
+    environment:
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5433
+    command: ["uv", "run", "python", "server.py", "--host", "127.0.0.1", "--port", "8000"]
+    volumes:
+      - /opt/langalpha/vault:/vault
+      - /opt/langalpha/data/wechat:/app/data/wechat
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s

@@ -1,10 +1,8 @@
 name: deploy-backend
 
-# The production container mounts the source tree from /opt/langalpha, so a
-# backend deploy is: snapshot the tree, extract the built source over it,
-# restart the service and check /health. The runtime image is not rebuilt here:
-# a change to pyproject.toml/uv.lock needs an image first, so those changes are
-# refused below instead of shipping code the image's venv cannot import.
+# Build the immutable runtime image in CI, push it to GHCR, then let the
+# production host pull that digest. Source is baked into the image; deployment
+# never copies a source tree onto the host.
 on:
   push:
     branches: [main]
@@ -20,107 +18,132 @@ on:
       - alembic.ini
       - pyproject.toml
       - uv.lock
-      - deploy/**
+      - cli/**
+      - config*.yaml
+      - agent_config*.yaml
+      - deploy/Dockerfile.backend
+      - deploy/docker-compose.backend.yml
+      - .github/workflows/deploy-backend.yml
+  pull_request:
+    paths:
+      - src/**
+      - server.py
+      - scripts/**
+      - libs/**
+      - mcp_servers/**
+      - plugins/**
+      - workflows/**
+      - migrations/**
+      - alembic.ini
+      - pyproject.toml
+      - uv.lock
+      - cli/**
+      - config*.yaml
+      - agent_config*.yaml
+      - deploy/Dockerfile.backend
+      - deploy/docker-compose.backend.yml
       - .github/workflows/deploy-backend.yml
   workflow_dispatch:
-    inputs:
-      image_rebuilt:
-        description: "The runtime image was rebuilt for this tree (Dockerfile/dependency change)"
-        type: boolean
-        default: false
 
 concurrency:
-  group: deploy-dslpha-backend
+  group: deploy-dsalpha-backend
   cancel-in-progress: false
 
 permissions:
   contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/roost-infra/dsalpha-backend
 
 jobs:
-  package:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
         with:
-          fetch-depth: 2
-      - name: Refuse dependency changes without an image rebuild
-        env:
-          IMAGE_REBUILT: ${{ inputs.image_rebuilt }}
-        run: |
-          if [ "${IMAGE_REBUILT:-false}" != "true" ] && \
-             git diff --name-only HEAD^ HEAD | grep -qE '^(pyproject\.toml|uv\.lock|deploy/Dockerfile\.backend)$'; then
-            echo "::error::dependency or image inputs changed; the runtime image must be rebuilt before this tree can run"
-            exit 1
-          fi
-      - name: Package source tree
-        run: |
-          mkdir -p build
-          tar -czf build/backend-src.tgz \
-            src server.py scripts libs mcp_servers plugins workflows migrations \
-            alembic.ini pyproject.toml uv.lock
-      - uses: actions/upload-artifact@v4
+          tool-cache: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
-          name: backend-src
-          path: build/backend-src.tgz
-          retention-days: 3
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.backend
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          build-args: |
+            LANGALPHA_BUILD_SHA=${{ github.sha }}
+            INSTALL_OBSERVABILITY=false
+            INSTALL_CLAUDE_CODE=false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   deploy:
-    needs: package
+    needs: build
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: build
-          merge-multiple: true
+      - uses: actions/checkout@v4
       - name: Configure SSH
         run: |
           install -d -m 700 ~/.ssh
           printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy
           chmod 600 ~/.ssh/deploy
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
-      - name: Upload source tree
+      - name: Login host to GHCR
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          ssh -i ~/.ssh/deploy -o UserKnownHostsFile=~/.ssh/known_hosts "$USER@$HOST" \
+            "echo '$GHCR_TOKEN' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
+      - name: Upload compose file
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
           USER: ${{ secrets.DEPLOY_USER }}
         run: |
           scp -q -i ~/.ssh/deploy -o UserKnownHostsFile=~/.ssh/known_hosts \
-            build/backend-src.tgz "$USER@$HOST:/tmp/dsalpha-src-${{ github.sha }}.tgz"
-      - name: Deploy
+            deploy/docker-compose.backend.yml \
+            "$USER@$HOST:/opt/langalpha/docker-compose.backend.yml"
+      - name: Pull image and restart backend
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
           USER: ${{ secrets.DEPLOY_USER }}
-          SHA: ${{ github.sha }}
+          IMAGE_TAG: ${{ env.IMAGE }}:${{ github.sha }}
         run: |
-          ssh -i ~/.ssh/deploy -o UserKnownHostsFile=~/.ssh/known_hosts "$USER@$HOST" "bash -s -- $SHA" <<'REMOTE'
+          ssh -i ~/.ssh/deploy -o UserKnownHostsFile=~/.ssh/known_hosts "$USER@$HOST" "bash -s -- '$IMAGE_TAG'" <<'REMOTE'
           set -euo pipefail
-          SHA="$1"
-          TS=$(date +%Y%m%d-%H%M%S)
+          IMAGE_TAG="$1"
           cd /opt/langalpha
-          mkdir -p .deploy-snapshots
-          SNAP=".deploy-snapshots/backend-$TS.tgz"
-
-          tar -czf "$SNAP" src server.py scripts libs mcp_servers plugins workflows migrations \
-            alembic.ini pyproject.toml uv.lock
-          tar -xzf "/tmp/dsalpha-src-$SHA.tgz" -C .
-          sudo -n /usr/local/bin/langalpha-backend-restart
-
+          export BACKEND_IMAGE="$IMAGE_TAG"
+          docker pull "$IMAGE_TAG"
+          docker compose -f docker-compose.backend.yml up -d --no-deps --force-recreate backend
           ok=0
           for _ in $(seq 1 90); do
             if curl -fsS -m 3 http://127.0.0.1:8000/health >/dev/null 2>&1; then ok=1; break; fi
             sleep 2
           done
           if [ "$ok" != 1 ]; then
-            echo "::error::backend health check failed; restoring the previous tree"
-            tar -xzf "$SNAP" -C .
-            sudo -n /usr/local/bin/langalpha-backend-restart || true
+            echo "::error::backend health check failed"
+            docker logs --tail 80 dslalpha-backend-1 || true
             exit 1
           fi
-
-          ( ls -1dt .deploy-snapshots/backend-*.tgz | tail -n +4 | xargs -r rm -f -- ) || true
-          rm -f "/tmp/dsalpha-src-$SHA.tgz"
-          echo "backend deployed ($SHA)"
+          echo "backend deployed ($IMAGE_TAG)"
           REMOTE
       - name: Verify the public app
         run: |
-          curl -fsS -o /dev/null https://dsalpha.roostbots.com/chat
+          curl -fsS -o /dev/null https://dsalpha.roostbots.com/health
+          curl -fsS -o /dev/null https://dsalpha.roostbots.com/app
