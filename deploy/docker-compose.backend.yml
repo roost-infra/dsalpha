@@ -2,6 +2,18 @@
 # the host. Storage lives off-host; this file intentionally has no postgres or
 # redis service.
 services:
+  postgres:
+    image: postgres:18
+    container_name: dslalpha-postgres
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-p", "5433"]
+    volumes:
+      - /opt/langalpha/pgdata:/var/lib/postgresql
   # Ephemeral cache/stream broker. Postgres stays in Singapore; Redis is local
   # because the cross-border TLS proxy added cache timeouts to every turn.
   redis:

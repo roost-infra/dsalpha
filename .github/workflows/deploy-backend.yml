@@ -130,6 +130,7 @@ jobs:
           cd /opt/langalpha
           export BACKEND_IMAGE="$IMAGE_TAG"
           docker pull "$IMAGE_TAG"
+          docker compose -f docker-compose.backend.yml up -d postgres redis
           docker compose -f docker-compose.backend.yml up -d --no-deps --force-recreate backend
           ok=0
           for _ in $(seq 1 90); do
