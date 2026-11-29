@@ -19,6 +19,8 @@ permissions:
 
 env:
   VITE_HOST_MODE: platform
+  # API is a DNS-only hostname; the SPA shell stays behind Cloudflare.
+  VITE_API_BASE_URL: https://api.dsalpha.roostbots.com
   # Same origin: nginx on the app host proxies /sb/ to the Supabase project.
   VITE_SUPABASE_URL: https://dsalpha.roostbots.com/sb
   VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_D7qAz5YQCUwZHgOMcgPYNQ_1jXOM1-E
