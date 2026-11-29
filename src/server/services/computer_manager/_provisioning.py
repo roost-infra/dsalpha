@@ -1161,15 +1161,30 @@ class ProvisioningMixin:
         *,
         source: str,
         mark: Callable[[str], None] = lambda _phase: None,
+        mcp_version: int | None = None,
+        skills_signature: str | None = None,
     ) -> None:
         """A start's asset sync and folder restore, then the skill pass.
 
         In that order so the pass sees the final disk, and a start that did
         both records the attach it spared (``_claim_attached``)."""
-        synced = await self._sync_sandbox_assets(
-            binding, user_id, session.sandbox, reusing_sandbox=True
+        # Warm sessions still went through the full manifest/upload path on
+        # every new thread. The session itself is the cache: once both stamps
+        # are current, the asset leg has already produced this exact state.
+        assets_cached = (
+            mcp_version is not None
+            and skills_signature is not None
+            and getattr(session, "mcp_config_version", None) == mcp_version
+            and getattr(session, "skills_signature", None) == skills_signature
         )
-        mark("asset_sync")
+        if assets_cached:
+            mark("asset_sync_cached")
+            synced = True
+        else:
+            synced = await self._sync_sandbox_assets(
+                binding, user_id, session.sandbox, reusing_sandbox=True
+            )
+            mark("asset_sync")
         if not session.sandbox:
             return
         restored = await self._maybe_restore_files(binding, session.sandbox)
@@ -1186,14 +1201,17 @@ class ProvisioningMixin:
             else None
         )
         mark("file_restore")
-        await self._reconcile_skills(
-            binding.workspace_id,
-            user_id,
-            session.sandbox,
-            source=source,
-            attach_key=attach_key,
-        )
-        mark("skill_reconcile")
+        if assets_cached:
+            mark("skill_reconcile_cached")
+        else:
+            await self._reconcile_skills(
+                binding.workspace_id,
+                user_id,
+                session.sandbox,
+                source=source,
+                attach_key=attach_key,
+            )
+            mark("skill_reconcile")
 
     async def _ensure_project_attached(
         self, binding: ComputerBinding, session: Any, *, user_id: str | None = None

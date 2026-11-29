@@ -800,6 +800,8 @@ class SessionLifecycleMixin:
                         session,
                         source="lazy_phase2",
                         mark=mark,
+                        mcp_version=ws_mcp_version,
+                        skills_signature=skills_signature,
                     )
                     # Defer interval writes until ready to avoid racing archived startup.
                     # An auto-stop hiccup must not revert an otherwise healthy start.
