@@ -2,6 +2,14 @@
 # the host. Storage lives off-host; this file intentionally has no postgres or
 # redis service.
 services:
+  # Ephemeral cache/stream broker. Postgres stays in Singapore; Redis is local
+  # because the cross-border TLS proxy added cache timeouts to every turn.
+  redis:
+    image: redis:7-alpine
+    container_name: dslalpha-redis
+    network_mode: host
+    restart: unless-stopped
+    command: ["redis-server", "--bind", "127.0.0.1", "--maxmemory", "768mb", "--maxmemory-policy", "allkeys-lru"]
   backend:
     image: ${BACKEND_IMAGE:?BACKEND_IMAGE is required}
     container_name: dslalpha-backend-1
