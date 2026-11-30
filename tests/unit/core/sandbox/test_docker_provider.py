@@ -40,6 +40,7 @@ from ptc_agent.core.sandbox.providers.docker import (
     DockerProvider,
     DockerRuntime,
     _DOCKER_STATE_MAP,
+    _install_mcp_packages_command,
     _parse_proxy_port_range,
 )
 from ptc_agent.core.sandbox.runtime import (
@@ -48,6 +49,27 @@ from ptc_agent.core.sandbox.runtime import (
     SandboxTransientError,
     SessionState,
 )
+
+
+@pytest.mark.parametrize("packages,expected", [
+    (["@scope/server@1.2.3"], []),
+    (["@scope/server@1.2.3", "@scope/server@2.1.0", "other@latest", "plain"],
+     ["@scope/server@2.1.0", "other@latest", "plain"]),
+    (["local path/package.tgz"], ["local path/package.tgz"]),
+])
+def test_mcp_install_skips_only_exact_global_pins(packages, expected):
+    # Record the args npm would install, emulating one exact local version.
+    shim = """
+npm() {
+    if [[ "$1" == ls ]]; then [[ "${!#}" == '@scope/server@1.2.3' ]]; return; fi
+    [[ "$1" == install && "$2" == -g && "$3" == -- ]] || return 1
+    shift 3
+    printf '%s\\n' "$@"
+}
+"""
+    result = subprocess.run(["bash", "-c", shim + _install_mcp_packages_command(packages)],
+                            text=True, capture_output=True, check=True)
+    assert result.stdout.splitlines() == expected
 
 
 # ---------------------------------------------------------------------------
@@ -655,6 +677,9 @@ class TestDockerProvider:
         """aiodocker build expects fileobj/path_dockerfile, not Docker SDK path kwargs."""
         monkeypatch.chdir(tmp_path)
         (tmp_path / "Dockerfile.sandbox").write_text("FROM scratch\n")
+        manifest = tmp_path / "plugins/sec-filings/mcp.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}")
         (tmp_path / "unrelated.txt").write_text("not part of the build context\n")
         mock_client.images.inspect = AsyncMock(side_effect=Exception("missing image"))
         build_kwargs = {}
@@ -669,7 +694,7 @@ class TestDockerProvider:
 
         assert "fileobj" in build_kwargs
         with tarfile.open(fileobj=build_kwargs["fileobj"], mode="r") as tar:
-            assert tar.getnames() == ["Dockerfile.sandbox"]
+            assert tar.getnames() == ["Dockerfile.sandbox", "plugins/sec-filings/mcp.json"]
         assert build_kwargs["path_dockerfile"] == "Dockerfile.sandbox"
         assert build_kwargs["tag"] == "test-sandbox:latest"
         assert build_kwargs["stream"] is True

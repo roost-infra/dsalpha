@@ -309,6 +309,10 @@ def resolve_platform_secrets(
     provider = kind or config.sandbox.provider
     if not catalog:
         return ()
+    if provider == "daytona" and getattr(config.sandbox.settings_for(provider), "os_platform", None) == "macos":
+        # Fixed-reservation Macs run on the same untrusted-host policy as an
+        # owner-paired computer. No deployment credential is mounted there.
+        return ()
     provider_cls = _provider_class(provider)
     namespace_var = provider_cls.platform_secret_namespace_env if provider_cls else None
     if provider_cls is None or namespace_var is None:

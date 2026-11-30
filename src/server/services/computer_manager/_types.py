@@ -117,7 +117,8 @@ class ComputerBinding:
     def provider(self) -> type[SandboxProvider]:
         """The machine's provider class, for the facts its kind fixes; an
         unknown kind raises, since nothing can reach such a machine."""
-        return provider_class(self.kind)
+        platform = (self.provider_config or {}).get("os_platform")
+        return provider_class(self.kind, platform) if platform in ("macos", "windows") else provider_class(self.kind)
 
 
 @dataclass(frozen=True)

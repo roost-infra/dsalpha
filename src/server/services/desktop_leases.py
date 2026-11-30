@@ -74,10 +74,11 @@ return 1
 
 _CHECK = """
 local generation = redis.call('get', KEYS[3])
-if not generation or generation ~= redis.call('get', KEYS[2]) then return 0 end
+if not generation then return 0 end
+if generation ~= redis.call('get', KEYS[2]) then return -1 end
 local holder = redis.call('get', KEYS[1])
-if ARGV[1] == 'view' and holder then return 0 end
-if ARGV[1] == 'control' and holder ~= ARGV[2] then return 0 end
+if ARGV[1] == 'view' and holder then return -2 end
+if ARGV[1] == 'control' and holder ~= ARGV[2] then return -2 end
 if ARGV[3] ~= '0' then
     if holder then redis.call('expire', KEYS[1], ARGV[3]) end
     redis.call('expire', KEYS[3], ARGV[3])
@@ -196,8 +197,8 @@ async def check(session: Session, *, renew: bool = False) -> None:
         _CHECK, len(keys), *keys, session.role, session.session_id,
         LEASE_SECONDS if renew else 0, TICKET_SECONDS * 2,
     )
-    if not ok:
-        raise DesktopRevoked
+    if ok != 1:
+        raise DesktopRevoked({0: "expired_or_released", -1: "generation_changed", -2: "holder_changed"}.get(ok))
 
 
 async def release(computer_id: str, session_id: str) -> None:

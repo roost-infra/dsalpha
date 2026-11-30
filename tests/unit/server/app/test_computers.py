@@ -567,6 +567,41 @@ async def test_an_unknown_kind_is_rejected_by_the_model(client):
 
 
 @pytest.mark.asyncio
+async def test_reserved_mac_create_uses_operator_assignment(
+    client, computer, sandbox_config, entitled, prepares, monkeypatch
+):
+    from datetime import UTC, datetime, timedelta
+
+    from ptc_agent.config.core import MacOSBinding
+    from src.server.services import cloud_computers as cloud
+
+    binding = MacOSBinding(sandbox_id="preassigned", reservation_id="reservation-1",
+                           computer_id=COMPUTER_ID, region="eu",
+                           expires_at=datetime.now(UTC) + timedelta(hours=2))
+    sandbox_config.daytona.macos_bindings = {USER: binding}
+    monkeypatch.setattr(cloud, "_daytona_settings", lambda: sandbox_config.daytona)
+    monkeypatch.setattr(cloud, "get_infrastructure_config", lambda: MagicMock(multi_os_cloud_computers_enabled=True))
+    monkeypatch.setattr(cloud, "get_platform_access_tier", AsyncMock(return_value=2))
+    manager = MagicMock()
+    manager.create_computer_for_user = AsyncMock(return_value={**computer, "os_platform": "macos"})
+    with patch("src.server.app.computers._computer_manager", return_value=manager):
+        catalog = (await client.get("/api/v1/computers/providers")).json()["providers"][0]
+        assert catalog["os_platforms"] == ["linux", "macos"]
+        assert catalog["macos_reservation"]["region"] == "eu"
+        assert "sandbox_id" not in catalog["macos_reservation"]
+        invalid = await client.post("/api/v1/computers", json={"os_platform": "macos", "region": "us"})
+        assert invalid.status_code == 422
+        resp = await client.post("/api/v1/computers", json={"os_platform": "macos"})
+    assert resp.status_code == 201, resp.text
+    args = manager.create_computer_for_user.call_args.kwargs
+    assert args["provider_config"] == {"os_platform": "macos", "target": "eu", "macos_sandbox_id": "preassigned",
+                                     "macos_reservation_id": "reservation-1", "macos_computer_id": COMPUTER_ID}
+    assert args["mac_assignment"] == binding
+    assert args["root_dir"] == "/Users/lume/workspace"
+    assert not args["is_primary"]
+
+
+@pytest.mark.asyncio
 async def test_providers_lists_only_the_default_when_nothing_is_offered(client):
     with patch("src.server.app.computers.get_computer") as get_computer:
         resp = await client.get("/api/v1/computers/providers")
@@ -580,6 +615,7 @@ async def test_providers_lists_only_the_default_when_nothing_is_offered(client):
             "supports_ssh": True,
             "supports_sleep": True,
             "requires_reservation": False,
+            "macos_reservation": None,
             "regions": [],
             "os_images": [],
             "is_default": True,
@@ -632,6 +668,7 @@ async def test_providers_reads_an_ungated_offer_as_unknown_in_oss_mode(
         "supports_ssh": False,
         "supports_sleep": True,
         "requires_reservation": False,
+        "macos_reservation": None,
         "regions": [],
         "os_images": [],
         "is_default": False,
@@ -649,6 +686,21 @@ async def test_providers_reads_an_ungated_offer_as_unknown_in_oss_mode(
 async def test_unsupported_cloud_selection_is_refused_before_start(client, selection):
     with patch("src.server.app.computers._computer_manager") as manager:
         response = await client.post("/api/v1/computers", json=selection)
+    assert response.status_code == 422
+    manager.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unreleased_windows_is_hidden_and_cannot_be_created(client, monkeypatch):
+    from ptc_agent.core.sandbox.providers import provider_class
+    from src.config.settings import get_infrastructure_config
+
+    monkeypatch.setattr(get_infrastructure_config(), "multi_os_cloud_computers_enabled", False)
+    monkeypatch.setattr(provider_class("daytona"), "os_platforms", ("linux", "windows"))
+    catalog = await client.get("/api/v1/computers/providers")
+    assert catalog.json()["providers"][0]["os_platforms"] == ["linux"]
+    with patch("src.server.app.computers._computer_manager") as manager:
+        response = await client.post("/api/v1/computers", json={"kind": "daytona", "os_platform": "windows"})
     assert response.status_code == 422
     manager.assert_not_called()
 

@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
+from ptc_agent.config.core import MacOSBinding
 from ptc_agent.core.sandbox.providers import (
     PROVIDER_KINDS,
     may_be_primary,
@@ -18,8 +19,7 @@ from ptc_agent.core.sandbox.providers import (
 )
 from ptc_agent.core.sandbox.runtime import SandboxGoneError, SandboxTransientError
 from ptc_agent.core.session import Session, SessionManager
-
-
+from src.config.settings import get_infrastructure_config
 from src.server.database.computer import (
     computer_advisory_key,
     computer_capacity_lock,
@@ -47,6 +47,8 @@ from src.server.database.workspace import (
     WorkspaceDirNameTaken,
 )
 from src.server.models.computer import CLAIMABLE_FOR_START, ComputerStatus
+from src.server.services.cloud_computers import cloud_os_accessible
+from src.server.services.desktop_readiness import prepare_new_linux
 from src.server.services.computer_start_failure import record_start_failure
 from src.server.services.computer_errors import (
     ProviderNotOffered,
@@ -118,6 +120,7 @@ class MachineLifecycleMixin:
         config: Optional[Dict[str, Any]] = None,
         root_dir: Optional[str] = None,
         default_name: Optional[str] = None,
+        mac_assignment: MacOSBinding | None = None,
         files_backup: bool = True,
     ) -> Dict[str, Any]:
         """Stopped and unprovisioned unless ``prepare``, so billing begins only on start.
@@ -154,13 +157,18 @@ class MachineLifecycleMixin:
                 user_id,
                 kind=kind,
                 name=chosen,
-                is_primary=is_primary and may_be_primary(kind),
+                is_primary=is_primary and not mac_assignment and may_be_primary(kind),
                 status=ComputerStatus.CREATING if prepare else ComputerStatus.STOPPED,
                 resource_tier=resource_tier or "standard",
                 root_dir=root_dir or self.config.filesystem.working_directory,
                 provider_config=provider_config,
                 config=config,
                 files_backup=files_backup,
+                **({
+                    "computer_id": str(mac_assignment.computer_id),
+                    "reservation_id": mac_assignment.reservation_id,
+                    "reservation_expires_at": mac_assignment.expires_at,
+                } if mac_assignment else {}),
             )
 
         if name:
@@ -842,7 +850,11 @@ class MachineLifecycleMixin:
                 f"Computer {computer_id} is running on sandbox {sandbox_id} "
                 f"({'reconnected' if reconnected else 'built'})"
             )
-            self._read_machine_facts_soon(computer_id, binding.kind, runtime)
+            self._read_machine_facts_soon(computer_id, binding, runtime)
+            if not reconnected and get_infrastructure_config().multi_os_cloud_computers_enabled:
+                task = asyncio.create_task(prepare_new_linux(self, computer_id, sandbox_id))
+                self._desktop_tasks.add(task)
+                task.add_done_callback(self._desktop_tasks.discard)
             return session
         except (Exception, asyncio.CancelledError):
             if reconnected:
@@ -907,15 +919,16 @@ class MachineLifecycleMixin:
                 computer_id, from_status=from_status, conn=conn,
             )
 
-    def _read_machine_facts_soon(self, computer_id: str, kind: str, runtime: Any) -> None:
+    def _read_machine_facts_soon(self, computer_id: str, binding: ComputerBinding, runtime: Any) -> None:
         """Read what a machine the user brings says of itself (its system and
         hardware) and keep it for its details. Off the start's path, since only
         the Computers dialog reads it; a failure keeps the last reading."""
         from ptc_agent.core.sandbox.providers.ssh import MACHINE_FACTS_SCRIPT, read_machine
-        from src.server.database.computer import record_machine_facts
+        from src.server.database.computer import record_machine_facts, record_wsl_rdp_check
+        from src.server.services.cloud_computers import platform_deployed
         from src.server.services.ssh_computers import SSH_KIND, machine_config
 
-        if kind != SSH_KIND:
+        if binding.kind != SSH_KIND:
             return
 
         async def read() -> None:
@@ -924,6 +937,21 @@ class MachineLifecycleMixin:
                 model, machine = read_machine(result.stdout or "")
                 if machine:
                     await record_machine_facts(computer_id, machine_config(model, machine))
+                expected = binding.provider_config or {}
+                if not expected.get("helper") and platform_deployed("ssh", "windows"):
+                    from ptc_agent.core.sandbox.providers._rdp_probe import has_wsl_rdp
+                    from ptc_agent.core.sandbox.providers._ssh_connect import (
+                        answered_by_helper,
+                    )
+
+                    release = next((s.removeprefix("kernel_release=") for s in result.stdout.splitlines()
+                                    if s.startswith("kernel_release=")), "")
+                    if release and ("wsl2" in release.lower() or expected.get("wsl_rdp")):
+                        link = await runtime.link()
+                        verified = await has_wsl_rdp(
+                            link.conn, kernel_release=release, helper=answered_by_helper(link.conn),
+                        )
+                        await record_wsl_rdp_check(computer_id, runtime.id, expected, verified)
             except Exception as e:  # noqa: BLE001 - display data, never worth a start
                 logger.info(f"Could not read the machine facts of computer {computer_id}: {e}")
 
@@ -949,6 +977,8 @@ class MachineLifecycleMixin:
             computer = await get_computer(computer_id)
             if computer is None:
                 raise ValueError(f"Computer {computer_id} not found")
+            if computer["kind"] != "ssh" and not await cloud_os_accessible(computer):
+                raise ProviderNotOffered("This computer's operating system or reservation is unavailable.")
             status = computer["status"]
             if status == ComputerStatus.DELETED:
                 raise RuntimeError(f"Computer {computer_id} has been deleted")

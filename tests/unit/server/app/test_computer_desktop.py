@@ -1,5 +1,7 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -285,3 +287,103 @@ async def test_viewer_input_has_no_upstream(desktop):
         await gateway._relay(ws, view, runtime, gateway.Traffic())
 
     runtime.desktop_preview.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_screenshot_controller_uses_sdk_after_lease_check(desktop):
+    control = replace(desktop.issued, transport="screenshot")
+    actions = [
+        {"type": "click", "x": 100, "y": 42, "button": "right"},
+        {"type": "key", "key": "Enter", "modifiers": ["ctrl"]},
+        {"type": "text", "text": "键盘"},
+    ]
+    messages = [{"type": "websocket.receive", "text": json.dumps(action)} for action in actions]
+    ws = SimpleNamespace(receive=AsyncMock(side_effect=[*messages, {"type": "websocket.disconnect"}]))
+    runtime = SimpleNamespace(desktop_click=AsyncMock(), desktop_key=AsyncMock(), desktop_type=AsyncMock())
+    traffic = gateway.Traffic()
+    await gateway._screenshot_input(ws, control, runtime, traffic)
+    runtime.desktop_click.assert_awaited_once_with(100, 42, "right")
+    runtime.desktop_key.assert_awaited_once_with("Enter", ["ctrl"])
+    runtime.desktop_type.assert_awaited_once_with("键盘")
+    assert leases.check.await_count == len(actions)
+    assert traffic.received == sum(len(message["text"].encode()) for message in messages)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", [
+    {"bytes": b"binary"},
+    {"text": '{"type":"click","x":-1,"y":0}'},
+    {"text": '{"type":"click","x":true,"y":0}'},
+    {"text": '{"type":"text","text":"input","role":"control"}'},
+    {"text": "x" * 32769},
+])
+async def test_screenshot_controller_rejects_invalid_messages(desktop, message):
+    ws = SimpleNamespace(receive=AsyncMock(return_value={"type": "websocket.receive", **message}))
+    with pytest.raises(leases.DesktopRevoked):
+        await gateway._screenshot_input(ws, desktop.issued, None, gateway.Traffic())
+
+
+@pytest.mark.asyncio
+async def test_screenshot_controller_loses_input_immediately_on_takeover(desktop):
+    leases.check.side_effect = leases.DesktopRevoked
+    ws = SimpleNamespace(receive=AsyncMock(return_value={
+        "type": "websocket.receive", "text": '{"type":"text","text":"hello"}',
+    }))
+    runtime = SimpleNamespace(desktop_type=AsyncMock())
+    with pytest.raises(leases.DesktopRevoked):
+        await gateway._screenshot_input(ws, desktop.issued, runtime, gateway.Traffic())
+    runtime.desktop_type.assert_not_awaited()
+
+
+def test_rdp_grant_has_no_shared_preview_or_workspace_wakeup(desktop, monkeypatch):
+    monkeypatch.setattr(api, "computer_desktop_transport", lambda row: "rdp-ssh")
+    desktop.row.update(kind="ssh", desktop_state="off")
+    grant = replace(desktop.issued, transport="rdp-ssh")
+    leases.issue.return_value = (grant, "a" * 43)
+    client = TestClient(desktop.app)
+    for path, body in [("session", {"role": "view"}), ("screenshot", None)]:
+        assert client.post(f"{desktop.base}/desktop/{path}", json=body).status_code == 409
+    leases.issue.assert_not_awaited()
+    result = client.post(f"{desktop.base}/desktop/session", json={"role": "control"})
+    assert result.status_code == 200
+    assert result.json()["transport"] == "rdp-ssh"
+    desktop.runtime.start_desktop.assert_not_awaited()
+    desktop.runtime.desktop_screenshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rdp_login_is_bound_to_current_controller(desktop):
+    session = replace(desktop.issued, transport="rdp-ssh")
+    message = {"type": "websocket.receive", "text": json.dumps({
+        "username": "test", "domain": "", "password": "fixture",
+        "certificate_sha256": "ab" * 32,
+    })}
+    ws = SimpleNamespace(receive=AsyncMock(return_value=message))
+    runtime = SimpleNamespace(rdp_desktop=AsyncMock())
+    leases.check.side_effect = leases.DesktopRevoked
+    with pytest.raises(leases.DesktopRevoked, match="control_required"):
+        await gateway._relay(ws, replace(session, role="view"), runtime, gateway.Traffic())
+    ws.receive.assert_not_awaited()
+    with pytest.raises(leases.DesktopRevoked):
+        await gateway._relay(ws, session, runtime, gateway.Traffic())
+    runtime.rdp_desktop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_rdp_first_frame_times_out_before_opening_desktop(desktop, monkeypatch):
+    monkeypatch.setattr(gateway, "_RDP_LOGIN_SECONDS", 0.01)
+    ws = SimpleNamespace(receive=asyncio.Event().wait)
+    runtime = SimpleNamespace(rdp_desktop=AsyncMock())
+    with pytest.raises(leases.DesktopRevoked, match="login_timeout"):
+        await gateway._relay(ws, replace(desktop.issued, transport="rdp-ssh"), runtime, gateway.Traffic())
+    runtime.rdp_desktop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_rdp_invalid_password_never_reaches_client(desktop):
+    data = {"username": "test", "password": "fixture\ninvalid", "certificate_sha256": "ab" * 32}
+    ws = SimpleNamespace(receive=AsyncMock(return_value={"type": "websocket.receive", "text": json.dumps(data)}))
+    runtime = SimpleNamespace(rdp_desktop=AsyncMock())
+    with pytest.raises(leases.DesktopRevoked, match="invalid_login"):
+        await gateway._relay(ws, replace(desktop.issued, transport="rdp-ssh"), runtime, gateway.Traffic())
+    runtime.rdp_desktop.assert_not_called()

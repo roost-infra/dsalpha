@@ -94,6 +94,7 @@ class ComputerManager(
         self._status_publish_tasks: set[asyncio.Task] = set()
         self._prune_tasks: set[asyncio.Task] = set()
         self._facts_tasks: set[asyncio.Task] = set()
+        self._desktop_tasks: set[asyncio.Task] = set()
 
         # Cache one classifier per backend: SDK error shapes differ and constructing
         # a provider for every failed teardown leaks HTTP clients.
@@ -165,6 +166,11 @@ class ComputerManager(
                 pass
         self._cleanup_task = self._left_folders_task = self._usage_task = None
         self._stuck_stopping_task = None
+
+        preparing = list(self._desktop_tasks)
+        for task in preparing:
+            task.cancel()
+        await asyncio.gather(*preparing, return_exceptions=True)
 
         for task in list(self._mcp_discovery_tasks):
             task.cancel()

@@ -557,6 +557,26 @@ async def record_machine_facts(
         return cur.rowcount > 0
 
 
+async def record_wsl_rdp_check(
+    computer_id: str, sandbox_id: str, expected_config: dict, verified: bool,
+) -> bool:
+    """An old SSH probe must never mark the replacement host after a repair."""
+    config = dict(expected_config)
+    if verified:
+        config.update(os="Linux", wsl_rdp=True)
+    else:
+        config.pop("wsl_rdp", None)
+    if config == expected_config:
+        return False
+    async with _computer_cursor(None) as cur:
+        await cur.execute("""
+            UPDATE computers SET provider_config = %s::jsonb
+             WHERE computer_id = %s AND kind = 'ssh' AND status = 'running'
+               AND provider_ref = %s AND provider_config = %s::jsonb
+        """, (Json(config), computer_id, sandbox_id, Json(expected_config)))
+        return cur.rowcount > 0
+
+
 async def record_computer_start_failure(
     computer_id: str, failure: Dict[str, Any], *, conn=None
 ) -> bool:
@@ -591,6 +611,10 @@ async def clear_computer_start_failure(computer_id: str, *, conn=None) -> bool:
         return cur.rowcount > 0
 
 
+class MacAllocationInUse(Exception):
+    """A fixed VM or its immutable computer identity already has a row."""
+
+
 async def _name_refusal(user_id: str, name: str) -> ComputerNameTaken:
     # None when the holder was removed or renamed since the index refused.
     return await name_taken(user_id, name) or ComputerNameTaken(name)
@@ -612,6 +636,8 @@ async def create_computer(
     is_always_on: bool = False,
     platform_secret_version: int = 0,
     origin_workspace_id: Optional[str] = None,
+    reservation_id: str | None = None,
+    reservation_expires_at: datetime | None = None,
     files_backup: bool = True,
     conn=None,
 ) -> Dict[str, Any]:
@@ -630,7 +656,10 @@ async def create_computer(
         try:
             return await _insert_row(want_primary)
         except UniqueViolation as e:
-            if _unique_violation_constraint(e) == COMPUTER_NAME_INDEX:
+            constraint = _unique_violation_constraint(e)
+            if reservation_id and constraint in ("computers_pkey", "computers_reserved_mac_sandbox"):
+                raise MacAllocationInUse from e
+            if constraint == COMPUTER_NAME_INDEX:
                 raise await _name_refusal(user_id, name) from e
             raise
 
@@ -642,7 +671,7 @@ async def create_computer(
                     computer_id, user_id, kind, name, is_primary, status,
                     resource_tier, root_dir, provider_config, config,
                     provider_ref, is_always_on, platform_secret_version,
-                    origin_workspace_id, files_backup
+                    origin_workspace_id, files_backup, reservation_id, reservation_expires_at
                 )
                 VALUES (
                     COALESCE(%s::uuid, gen_random_uuid()), %s, %s, %s,
@@ -651,7 +680,7 @@ async def create_computer(
                         WHERE user_id = %s AND is_primary AND {FENCE_NOT_DELETED}
                     ),
                     %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s::uuid, %s
+                    %s, %s, %s, %s::uuid, %s, %s, %s
                 )
                 RETURNING {_COMPUTER_COLS}
                 """,
@@ -672,6 +701,8 @@ async def create_computer(
                     platform_secret_version,
                     origin_workspace_id,
                     files_backup,
+                    reservation_id,
+                    reservation_expires_at,
                 ),
             )
             return dict(await cur.fetchone())

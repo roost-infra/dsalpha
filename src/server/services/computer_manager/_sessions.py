@@ -85,6 +85,12 @@ class SessionCacheMixin:
             )
         if computer is None:
             raise WorkspaceNotOnComputer(workspace_id)
+        if computer.get("kind") == "daytona" and computer.get("os_platform") in ("macos", "windows"):
+            from src.server.services.cloud_computers import cloud_os_accessible
+            from src.server.services.computer_errors import ProviderNotOffered
+
+            if not await cloud_os_accessible(computer):
+                raise ProviderNotOffered("This computer's operating system or reservation is unavailable.")
         return self._binding_from_computer(workspace_id, computer)
 
     async def binding_for_computer(self, computer_id: str) -> ComputerBinding:
