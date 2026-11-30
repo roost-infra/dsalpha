@@ -7,10 +7,12 @@ import secrets
 import shutil
 import socket
 import struct
+import subprocess
 import tempfile
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,10 +44,24 @@ class RDPCredentials:
             raise ValueError("A SHA-256 certificate fingerprint is required.")
 
 
+_CLIENT = Path(__file__).with_name("_rdp_client.py").resolve()
+
+
+@cache
 def rdp_bridge_available() -> bool:
-    return all(
+    if not all(
         shutil.which(name) for name in ("xfreerdp3", "Xvfb", "x11vnc", "xwininfo")
-    )
+    ):
+        return False
+    try:
+        probe = subprocess.run(
+            ["/usr/bin/python3", "-I", str(_CLIENT), "--probe"],
+            timeout=2, check=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        return probe.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 @asynccontextmanager
@@ -198,7 +214,7 @@ async def rdp_stream(connection, credentials: RDPCredentials, *, _security="nla"
         rdp = await start(
             "/usr/bin/python3",
             "-I",
-            str(Path(__file__).with_name("_rdp_client.py").resolve()),
+            str(_CLIENT),
             pass_fds=(transport.fileno(),),
             stdin=asyncio.subprocess.PIPE,
         )

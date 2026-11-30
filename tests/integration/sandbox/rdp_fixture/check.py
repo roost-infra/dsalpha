@@ -55,6 +55,20 @@ async def run(temp, processes):
         )
     log = processes.enter_context((temp / "fixture.log").open("w+b"))
     password = secrets.token_urlsafe(24)
+    seccomp_probe = """\
+import errno, runpy, socket
+runpy.run_path('src/ptc_agent/core/sandbox/providers/_rdp_client.py')['restrict_network']()
+for family in (socket.AF_INET, socket.AF_INET6):
+    try:
+        socket.socket(family, socket.SOCK_STREAM)
+    except PermissionError as e:
+        assert e.errno == errno.EACCES
+    else:
+        raise AssertionError('FreeRDP may open IP sockets outside its SSH channel')
+with socket.socket(socket.AF_UNIX):
+    pass
+"""
+    await asyncio.to_thread(subprocess.run, ["/usr/bin/python3", "-I", "-c", seccomp_probe], check=True)
     await asyncio.to_thread(
         subprocess.run,
         ["chpasswd"],

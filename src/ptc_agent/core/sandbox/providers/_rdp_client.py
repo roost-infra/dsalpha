@@ -3,6 +3,7 @@
 import errno
 import os
 import socket
+import sys
 
 import seccomp
 
@@ -21,4 +22,5 @@ def restrict_network():
 
 if __name__ == "__main__":
     restrict_network()
-    os.execlp("xfreerdp3", "xfreerdp3", "/args-from:stdin")
+    if sys.argv[1:] != ["--probe"]:
+        os.execlp("xfreerdp3", "xfreerdp3", "/args-from:stdin")

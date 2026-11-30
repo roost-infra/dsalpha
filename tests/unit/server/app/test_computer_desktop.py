@@ -387,3 +387,30 @@ async def test_rdp_invalid_password_never_reaches_client(desktop):
     with pytest.raises(leases.DesktopRevoked, match="invalid_login"):
         await gateway._relay(ws, replace(desktop.issued, transport="rdp-ssh"), runtime, gateway.Traffic())
     runtime.rdp_desktop.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_lease_takeover_cancels_pending_toolbox_heartbeat(desktop, monkeypatch):
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def heartbeat():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    async def next_renewal(_seconds):
+        await started.wait()
+
+    monkeypatch.setattr(desktop.runtime, "desktop_heartbeat", heartbeat, raising=False)
+    monkeypatch.setattr(asyncio, "sleep", next_renewal)
+    monkeypatch.setattr(gateway, "live_computer", AsyncMock(return_value=desktop.row))
+    leases.check.side_effect = [None, leases.DesktopRevoked("holder_changed")]
+
+    async with asyncio.timeout(1):
+        with pytest.raises(leases.DesktopRevoked, match="holder_changed"):
+            await gateway._watch(None, desktop.runtime, desktop.issued, gateway.Traffic())
+    assert leases.check.await_count == 2
+    assert cancelled.is_set()
