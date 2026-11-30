@@ -66,6 +66,11 @@ features:
     enabled: true
     gate: opt_in
 
+# Enable the additional cloud operating systems only after Linux, macOS and
+# Windows have passed real-machine acceptance. Existing Linux and SSH access
+# remain available. Each provider must separately implement the selected OS.
+multi_os_cloud_computers_enabled: false
+
 # SSE Event Logging
 sse_event_log_enabled: false
 sse_event_log_level: info

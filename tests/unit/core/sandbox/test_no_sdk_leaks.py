@@ -15,6 +15,7 @@ ALLOWED_DAYTONA_IMPORTS = {
     "src/ptc_agent/core/sandbox/providers/daytona.py",
     "src/ptc_agent/core/sandbox/providers/_daytona_stream.py",
     "src/ptc_agent/core/sandbox/providers/daytona_runtime.py",
+    "src/ptc_agent/core/sandbox/providers/daytona_windows.py",
     "src/ptc_agent/core/sandbox/providers/daytona_secrets.py",
 }
 
@@ -136,6 +137,8 @@ def test_no_e2b_import_leaks() -> None:
 
 # The only files allowed to import the SSH client library
 ALLOWED_ASYNCSSH_IMPORTS = {
+    "src/ptc_agent/core/sandbox/providers/_rdp_stream.py",
+    "src/ptc_agent/core/sandbox/providers/_rdp_probe.py",
     "src/ptc_agent/core/sandbox/providers/ssh.py",
     "src/ptc_agent/core/sandbox/providers/ssh_runtime.py",
     "src/ptc_agent/core/sandbox/providers/_ssh_transport.py",

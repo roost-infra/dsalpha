@@ -48,7 +48,7 @@ CLAIMABLE_FOR_START = (ComputerStatus.STOPPED, ComputerStatus.CREATING)
 
 ComputerKind = Literal["daytona", "docker", "e2b", "ssh"]
 ComputerPlatform = Literal["linux", "macos", "windows"]
-DesktopTransport = Literal["novnc", "vnc-ws", "screenshot"]
+DesktopTransport = Literal["novnc", "vnc-ws", "screenshot", "rdp-ssh"]
 
 # Spec presets a request may name. Shown as Small, Medium, Large and Extra
 # Large; the ids predate those names and are persisted on computer rows. Each
@@ -409,6 +409,9 @@ class ComputerSSHProbeResponse(BaseModel):
         False,
         description="LangAlpha's helper answers for the machine rather than an sshd",
     )
+    wsl_rdp: bool = Field(
+        False, description="A WSL2 SSH server answered a secure RDP negotiation on its loopback"
+    )
     claude_code_blocked: bool = Field(
         False,
         description="Whether an organization's managed Claude Code settings on the machine keep Claude Code from running there",
@@ -605,6 +608,11 @@ class ComputerTierSpec(BaseModel):
     disk_gib: int = Field(description="Disk in GiB")
 
 
+class MacReservationSummary(BaseModel):
+    region: str
+    expires_at: datetime
+
+
 class ComputerProviderOption(BaseModel):
     """One sandbox provider a new computer may be created on."""
 
@@ -614,6 +622,7 @@ class ComputerProviderOption(BaseModel):
     supports_ssh: bool
     supports_sleep: bool
     requires_reservation: bool
+    macos_reservation: MacReservationSummary | None = None
     regions: list[str]
     os_images: list[str]
     is_default: bool = Field(

@@ -92,6 +92,10 @@ def _spec_refusal(
     ``claim_id`` is the re-check's own claim, whose record says whether it
     took over a dead change.
     """
+    if computer.get("kind") == "daytona" and computer.get("os_platform") in ("windows", "macos"):
+        if tier == computer.get("resource_tier", "standard"):
+            return True
+        raise SpecNotChangeable("This machine has a fixed size.")
     if not provider_class(computer["kind"]).recreatable:
         # A tier change is a rebuild, and this machine is never rebuilt.
         if tier == (computer.get("resource_tier") or "standard"):
@@ -855,7 +859,7 @@ class ComputerSpecMixin:
                 or computer.get("provider_ref") != sandbox_id
             ):
                 return False
-            if not provider_class(computer["kind"]).recreatable:
+            if computer.get("os_platform") == "macos" or not provider_class(computer["kind"]).recreatable:
                 # Its provider takes no platform credential, and its machine
                 # is never the server's to rebuild or empty.
                 return False

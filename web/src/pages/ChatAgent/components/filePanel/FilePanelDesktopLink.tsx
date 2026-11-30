@@ -16,7 +16,7 @@ export function FilePanelDesktopLink({ computerId, workspaceId, guardLeave }: {
   const { data: computer } = useComputer(computerId);
   if (!computer?.desktop_transport) return null;
 
-  const label = t('computer.cloud.openDesktop');
+  const label = t(computer.desktop_transport === 'screenshot' ? 'computer.cloud.remoteControl' : 'computer.cloud.openDesktop');
   return (
     <button
       type="button"

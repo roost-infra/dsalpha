@@ -133,6 +133,7 @@ _CLI_NODE_MAJOR = 20
 # Read by the probe, and again as the machine starts, since a system updates.
 MACHINE_FACTS_SCRIPT = r"""
 echo "arch=$(uname -m)"
+echo "kernel_release=$(uname -r)"
 if [ "$(uname -s)" = Darwin ]; then echo "distro=macOS $(sw_vers -productVersion 2>/dev/null)"
 echo "model=$(system_profiler -json SPHardwareDataType 2>/dev/null | sed -n 's/^[[:space:]]*"machine_name"[[:space:]]*:[[:space:]]*\("[^"\\]*\(\\.[^"\\]*\)*"\).*/\1/p' | head -n 1)"
 echo "cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
@@ -229,6 +230,7 @@ class SSHProbe:
     hostname: str = ""
     # LangAlpha's helper answers for the machine, not an sshd.
     helper: bool = False
+    wsl_rdp: bool = False
     # A Mac's model name ("MacBook Pro", "Mac Studio"), empty elsewhere. Only
     # the Computers dialog reads it, to draw the machine.
     model: str = ""
@@ -267,6 +269,7 @@ async def probe_ssh_target(
     reclaim: Collection[str] = (),
     taking_over: str | None = None,
     known_as: str | None = None,
+    check_windows_desktop: bool = False,
 ) -> SSHProbe:
     """Log in once and report whether the machine can host a computer.
 
@@ -317,6 +320,12 @@ async def probe_ssh_target(
             result = _probe_result(
                 line, fingerprint, facts, sftp_ok, helper=answered_by_helper(link.conn)
             )
+            if check_windows_desktop and result.supported and result.os == "Linux":
+                from ptc_agent.core.sandbox.providers._rdp_probe import has_wsl_rdp
+
+                result = replace(result, wsl_rdp=await has_wsl_rdp(
+                    link.conn, kernel_release=facts.get("kernel_release", ""), helper=result.helper,
+                ))
             if known_as and result.home:
                 result = replace(
                     result,
@@ -778,7 +787,8 @@ class SSHProvider(SandboxProvider):
     """
 
     label = "SSH"
-    os_platforms = ("linux", "macos")
+    os_platforms = ("linux", "macos", "windows")
+    desktop_transports = ("rdp-ssh",)
     supports_ssh = True
     supports_sleep = False  # Stopping a workspace does not power down its owner's machine.
     runs_remote = True

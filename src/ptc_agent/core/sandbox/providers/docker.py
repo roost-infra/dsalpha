@@ -79,6 +79,25 @@ def _parse_proxy_port_range(range_str: str) -> list[int]:
     return list(range(start, end + 1))
 
 
+def _install_mcp_packages_command(packages: Sequence[str]) -> str:
+    # npm ls uses the global manifest and an exact name@version pin, so older
+    # images fall through to the install. Tags, ranges and other npm specs
+    # keep normal npm resolution even when a matching name already exists.
+    return f"set -- {shlex.join(packages)}\n" + r"""
+missing=()
+for pkg in "$@"; do
+    if [[ "$pkg" =~ ^(@[a-z0-9._-]+/)?[a-z0-9._-]+@[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+       npm ls -g --depth=0 --offline -- "$pkg" >/dev/null 2>&1; then
+        continue
+    fi
+    missing+=("$pkg")
+done
+if (( ${#missing[@]} )); then
+    npm install -g -- "${missing[@]}"
+fi
+"""
+
+
 # The file mount (livefs) is FUSE, mounted by root through a root-only exec.
 # The capabilities reach root processes only; the sandbox's own user runs
 # without them. SYS_PTRACE lets that root daemon read a command's environment,
@@ -888,13 +907,11 @@ class DockerProvider(SandboxProvider):
 
         # Install MCP npm packages if needed (mirrors Daytona snapshot behavior)
         if mcp_packages:
-            pkgs = " ".join(shlex.quote(pkg) for pkg in mcp_packages)
-            logger.info("Installing MCP packages in Docker container", packages=pkgs)
-            result = await runtime.exec(f"npm install -g {pkgs}", timeout=120)
+            result = await runtime.exec(_install_mcp_packages_command(mcp_packages), timeout=120)
             if result.exit_code != 0:
                 logger.warning(
                     "Failed to install MCP packages (npx will download on demand)",
-                    packages=pkgs,
+                    packages=mcp_packages,
                     output=result.stdout,
                 )
 
@@ -1069,6 +1086,10 @@ class DockerProvider(SandboxProvider):
             build_tar = io.BytesIO()
             with tarfile.open(fileobj=build_tar, mode="w") as tar:
                 tar.add(dockerfile_path, arcname=dockerfile_basename)
+                manifest = "plugins/sec-filings/mcp.json"
+                source = os.path.join(os.path.dirname(dockerfile_path), manifest)
+                if os.path.isfile(source):
+                    tar.add(source, arcname=manifest)
             build_tar.seek(0)
 
             async for log_line in client.images.build(

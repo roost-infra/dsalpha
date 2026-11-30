@@ -565,6 +565,15 @@ class SandboxRuntime(ABC):
         """Optional binary RFB stream for runtimes without a WebSocket upstream."""
         return None
 
+    async def desktop_click(self, x: int, y: int, button: str = "left") -> None:
+        raise NotImplementedError("This runtime does not accept desktop clicks")
+
+    async def desktop_key(self, key: str, modifiers: list[str]) -> None:
+        raise NotImplementedError("This runtime does not accept desktop keys")
+
+    async def desktop_type(self, text: str) -> None:
+        raise NotImplementedError("This runtime does not accept desktop text")
+
     async def get_preview_url(self, port: int, expires_in: int = 3600) -> PreviewInfo:
         """Get a signed preview URL for a service running on the given port.
 

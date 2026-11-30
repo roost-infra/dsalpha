@@ -18,6 +18,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ModalShell } from '@/components/ui/ModalShell';
 import { isPlatformMode } from '@/config/hostMode';
+import { useLocale } from '@/hooks/useLocale';
+import { formatTimestamp } from '@/lib/format';
 import { clientOs } from '@/lib/clientOs';
 import { isDesktopShell } from '@/lib/desktop';
 import { DesktopDownloadLink } from '@/pages/Plugins/components/DesktopDownloadLink';
@@ -37,6 +39,7 @@ import { PlanUpgradeHint } from './planUpgradeHint';
 import {
   computerCapReached,
   defaultProviderKind,
+  isFixedDaytonaSpec,
   isProviderLocked,
   providerCountsTowardCap,
   providerLabel,
@@ -119,6 +122,7 @@ function CreateComputerDialog({
   initialPick = null,
 }: CreateComputerDialogProps) {
   const { t } = useTranslation();
+  const locale = useLocale();
   const titleId = useId();
   const formId = useId();
   const nameId = useId();
@@ -188,13 +192,15 @@ function CreateComputerDialog({
   const hosted = typeof source === 'object' ? source.hosted : null;
   // A size the picked provider does not run falls back the same way.
   const hostedProvider = providers.find((p) => p.kind === hosted);
+  const fixedSpec = isFixedDaytonaSpec(hosted, platform);
+  const reservation = platform === 'macos' ? hostedProvider?.macos_reservation : null;
   const offer = offeredTiers(hostedProvider);
-  const regions = hostedProvider?.regions ?? [];
+  const regions = fixedSpec ? [] : hostedProvider?.regions ?? [];
   const region = regions.includes(pickedRegion) ? pickedRegion : '';
-  const images = hostedProvider?.os_images ?? [];
+  const images = fixedSpec ? [] : hostedProvider?.os_images ?? [];
   const image = images.includes(pickedImage) ? pickedImage : '';
   const tier: ResourceTier =
-    offer.tiers.includes(pickedTier) && !isTierBlocked(tierCapacity(quota, pickedTier)) ? pickedTier : 'standard';
+    !fixedSpec && offer.tiers.includes(pickedTier) && !isTierBlocked(tierCapacity(quota, pickedTier)) ? pickedTier : 'standard';
   const ssh = useSshSetup(source === 'ssh');
   const mac = useRemoteControlSetup(source === 'thisMac');
   // A machine the user brings is sized by them, so its tier is never a pick,
@@ -210,10 +216,10 @@ function CreateComputerDialog({
   // A size the plan allows that this provider does not run but another open
   // one does (Extra Large, on E2B alone) is named with the way there, in
   // place of the upgrade line: a bigger plan is not what the user lacks.
-  const elsewhere = hosted !== null ? tierElsewhere(providers, hosted, offer.tiers, quota, atCap) : null;
+  const elsewhere = hosted !== null && !fixedSpec ? tierElsewhere(providers, hosted, offer.tiers, quota, atCap) : null;
   const capLocked = atCap && providers.some((p) => providerCountsTowardCap(p.kind));
   const providerLocked = choosesProvider && providers.some((p) => isProviderLocked(p));
-  const tierLocked = !own && !elsewhere && offer.tiers.some((id) => needsBiggerPlan(quota, id));
+  const tierLocked = !own && !fixedSpec && !elsewhere && offer.tiers.some((id) => needsBiggerPlan(quota, id));
   // The cap is the lock in the way of the most, so it is the one named.
   const upgradeLead = capLocked
     ? t('computer.capPlanLimited', 'Need more computers than your plan includes?')
@@ -315,13 +321,13 @@ function CreateComputerDialog({
             columns={2}
           />
         )}
-        <MachinePreview
+        {!fixedSpec && <MachinePreview
           machine={
             own
               ? ownPreview(t, own.ready, source === 'thisMac')
               : hostedPreview(t, hosted ?? providers[0]?.kind ?? null, offer, tier)
           }
-        />
+        />}
         <div className="flex flex-col gap-1.5">
           <label htmlFor={nameId} className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
             {t('computer.nameLabel', 'Name')}
@@ -403,6 +409,14 @@ function CreateComputerDialog({
           <RemoteControlSetup state={mac} account={thisMac.status?.account ?? ''} busy={busy} />
         ) : source === 'ssh' ? (
           <SshSetup state={ssh} busy={busy} />
+        ) : fixedSpec ? (
+          <div className="space-y-2 text-sm">
+            <p>{t(platform === 'macos' ? 'computer.cloud.reservedMac' : 'computer.cloud.windowsSnapshot')}</p>
+            {reservation && <dl>
+              <div><dt className="text-xs text-muted-foreground">{t('computer.cloud.region')}</dt><dd>{reservation.region}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">{t('computer.cloud.reservationExpires')}</dt><dd>{formatTimestamp(reservation.expires_at, locale)}</dd></div>
+            </dl>}
+          </div>
         ) : (
           <TierRadioGroup
             offer={offer}

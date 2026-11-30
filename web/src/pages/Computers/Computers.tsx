@@ -30,6 +30,8 @@ import type { Computer, ComputerProviderOption, Workspace } from '@/types/api';
 import { ComputerSshDialog } from './ComputerSshDialog';
 import { DesktopHistory } from './DesktopHistory';
 import { DesktopPreview } from './DesktopPreview';
+import { ScreenshotSurface, ScreenshotText } from './ScreenshotSurface';
+import { RdpLogin } from './RdpLogin';
 import { useDesktopSession } from './useDesktopSession';
 
 const ComputersDialogHost = lazy(() => import('@/pages/ChatAgent/components/ComputersDialogHost'));
@@ -81,7 +83,7 @@ function CloudComputerSpec({ computer, provider, onOpen }: {
   onOpen?: () => void;
 }) {
   const { t } = useTranslation();
-  if (!providerManagesSpec(computer.kind)) return null;
+  if (!providerManagesSpec(computer.kind, computer.os_platform)) return null;
 
   const change = activeSpecChange(computer);
   const tier = knownEffectiveTier(computer);
@@ -139,7 +141,7 @@ function ComputerTile({ computer, provider, workspaces, now, power, onSsh }: {
           <ComputerStatusIndicator status={computer.status} preparing={isComputerPreparing(computer)} />
         </div>
       </div>
-      <DesktopPreview computer={computer} />
+      {computer.desktop_transport !== 'rdp-ssh' && <DesktopPreview computer={computer} />}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
         <CloudComputerSpec computer={computer} provider={provider} />
         {computer.region && <div><dt className="text-xs text-muted-foreground">{t('computer.cloud.region')}</dt><dd>{computer.region}</dd></div>}
@@ -156,7 +158,7 @@ function ComputerTile({ computer, provider, workspaces, now, power, onSsh }: {
       <div className="flex flex-wrap items-center gap-2">
         {computer.desktop_transport && (
           <Link className={actionLink} to={desktopPath(computer.computer_id)}>
-            <Monitor aria-hidden="true" /> {t('computer.cloud.openDesktop')}
+            <Monitor aria-hidden="true" /> {t(computer.desktop_transport === 'screenshot' ? 'computer.cloud.remoteControl' : 'computer.cloud.openDesktop')}
           </Link>
         )}
         <WorkspaceFiles workspaces={workspaces} />
@@ -185,13 +187,15 @@ function Desktop({ computer, provider, workspaces, selectedId, power }: {
   power: PowerMutation;
 }) {
   const { t } = useTranslation();
-  const { state, vnc, picture, connect, disconnect } = useDesktopSession(computer.computer_id);
+  const { state, vnc, picture, connect, disconnect, sendInput } = useDesktopSession(computer.computer_id);
   const [desktopSection, setDesktopSection] = useState<HTMLElement | null>(null);
   const [fullscreenError, setFullscreenError] = useState(false);
   const running = computer.status === 'running';
   const connecting = state.status === 'connecting' || state.status === 'reconnecting';
   const connected = state.status === 'connected';
   const active = connected || connecting;
+  const showPicture = connected && state.transport === 'screenshot';
+  const remoteControl = showPicture && state.role === 'control';
 
   async function toggleFullscreen() {
     setFullscreenError(false);
@@ -240,7 +244,7 @@ function Desktop({ computer, provider, workspaces, selectedId, power }: {
           )}
         </div>
       </div>
-      {providerManagesSpec(computer.kind) && (
+      {providerManagesSpec(computer.kind, computer.os_platform) && (
         <dl className="text-sm"><CloudComputerSpec computer={computer} provider={provider} onOpen={() => void openSpec()} /></dl>
       )}
       {fullscreenError && <p role="alert" className="text-sm text-destructive">{t('computer.cloud.fullscreenFailed')}</p>}
@@ -248,9 +252,9 @@ function Desktop({ computer, provider, workspaces, selectedId, power }: {
         <p role="alert" className="text-sm text-destructive">{formatApiErrorDetail(power.error)}</p>
       )}
       <div className="relative grid min-h-[360px] grow place-items-center overflow-hidden rounded-lg border bg-card">
-        <div ref={vnc} className={cn('absolute inset-0', connected && state.role === 'control' ? 'visible' : 'invisible')} />
-        <img ref={picture} className={cn('absolute inset-0 h-full w-full object-contain', connected && state.role === 'view' ? 'visible' : 'invisible')}
-          alt={t('computer.cloud.previewAlt', { name: computer.name })} />
+        <div ref={vnc} className={cn('absolute inset-0', connected && !showPicture ? 'visible' : 'invisible')} />
+        <ScreenshotSurface picture={picture} visible={showPicture} control={remoteControl} onInput={sendInput}
+          label={t('computer.cloud.previewAlt', { name: computer.name })} />
         {connecting && (
           <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader size={14} /> {t(state.status === 'reconnecting' ? 'computer.cloud.reconnecting' : 'computer.cloud.connecting')}
@@ -265,14 +269,19 @@ function Desktop({ computer, provider, workspaces, selectedId, power }: {
             {!computer.desktop_transport && <p>{t('computer.cloud.noDesktop')}</p>}
             {!!computer.desktop_transport && !running && <p>{t('computer.cloud.wakeFirst')}</p>}
             {!!computer.desktop_transport && running && (
-              state.status === 'busy' ? (
+              computer.desktop_transport === 'rdp-ssh' ? (
+                <>
+                  {state.status === 'busy' && <p role="status">{t('computer.cloud.controlBusy')}</p>}
+                  <RdpLogin takeover={state.status === 'busy'} onConnect={credentials => void connect('control', state.status === 'busy', credentials)} />
+                </>
+              ) : state.status === 'busy' ? (
                 <>
                   <p role="status">{t('computer.cloud.controlBusy')}</p>
                   <Button onClick={() => void connect('control', true)}>{t('computer.cloud.takeover')}</Button>
                 </>
               ) : (
                 <div className="flex flex-wrap justify-center gap-2">
-                  <Button onClick={() => void connect('control')}>{t('computer.cloud.control')}</Button>
+                  <Button onClick={() => void connect('control')}>{t(computer.desktop_transport === 'screenshot' ? 'computer.cloud.remoteControl' : 'computer.cloud.control')}</Button>
                   <Button variant="outline" onClick={() => void connect('view')}>{t('computer.cloud.view')}</Button>
                 </div>
               )
@@ -280,6 +289,7 @@ function Desktop({ computer, provider, workspaces, selectedId, power }: {
           </div>
         )}
       </div>
+      {remoteControl && <ScreenshotText onInput={sendInput} />}
     </section>
   );
 }

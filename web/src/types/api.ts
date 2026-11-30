@@ -222,7 +222,7 @@ export interface ComputerSsh {
 }
 
 export type ComputerPlatform = 'linux' | 'macos' | 'windows';
-export type DesktopTransport = 'novnc' | 'vnc-ws' | 'screenshot';
+export type DesktopTransport = 'novnc' | 'vnc-ws' | 'screenshot' | 'rdp-ssh';
 
 export interface Computer {
   computer_id: string;
@@ -438,6 +438,7 @@ export interface ComputerKeyRemoval {
 
 /** One entry of `GET /api/v1/computers/providers`. */
 export interface ComputerProviderOption {
+  macos_reservation?: { region: string; expires_at: string } | null;
   os_platforms?: ComputerPlatform[];
   regions?: string[];
   os_images?: string[];

@@ -251,7 +251,7 @@ class WorkspaceEntitlementsMixin:
                     raise ValueError(f"Computer {computer_id} not found")
                 owner_id = str(computer["user_id"])
                 if enabled and not computer.get("is_always_on"):
-                    if not provider_class(computer["kind"]).holds_always_on:
+                    if not provider_class(computer["kind"], computer.get("os_platform")).holds_always_on:
                         raise RuntimeError(
                             "Always-on isn't available for this computer's provider"
                         )
