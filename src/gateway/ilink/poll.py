@@ -249,12 +249,15 @@ class PollLoop:
             except Exception as exc:
                 consecutive_failures += 1
                 if is_session_expired(exc):
-                    logger.warning("ilink session expired; pausing — re-login via QR required")
-                    # Pause for the full window, but wake up early if credentials
-                    # change (a fresh QR bind lands) so the loop resumes promptly.
-                    await self._wait_creds_change(self._cfg.session_expired_pause_sec)
-                    # Pause elapsed without a rebind — keep looping (matches
-                    # Hermes: repeated pauses, never a permanent exit).
+                    logger.warning("ilink session expired; parking until re-login via QR")
+                    # -14 means the token itself is dead. Retrying it every
+                    # pause window cannot recover: it only spams the warning
+                    # and keeps a disconnected channel looking "running". Park
+                    # the loop until the credential fingerprint changes (a
+                    # fresh QR bind); the top of the loop resumes it.
+                    self._idle = True
+                    if await self._wait_creds_change(self._cfg.session_expired_pause_sec):
+                        self._idle = False
                     consecutive_failures = 0
                     continue
                 delay = RETRY_DELAY_SEC
