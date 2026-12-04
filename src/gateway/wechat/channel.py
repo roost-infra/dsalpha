@@ -19,6 +19,7 @@ import json
 import logging
 import os
 from collections.abc import Iterable
+from contextlib import suppress
 from typing import Any
 
 import httpx
@@ -34,8 +35,9 @@ __all__ = ["WeChatChannel", "extract_reply"]
 
 # A research turn can legitimately run for minutes (sandbox + MCP tools).
 _TURN_TIMEOUT_SEC = float(os.environ.get("WECHAT_TURN_TIMEOUT_SEC", "900"))
-# iLink rejects oversized sends; keep replies well inside the limit.
-_MAX_REPLY_CHARS = 1800
+# How often to renew the "对方正在输入" indicator while a turn runs. WeChat
+# hides it after a few seconds, so one send at turn start is not enough.
+_TYPING_REFRESH_SEC = float(os.environ.get("WECHAT_TYPING_REFRESH_SEC", "4"))
 
 
 def _self_base_url() -> str:
@@ -229,6 +231,9 @@ class WeChatChannel:
             return await self._run_command(from_, text.lower())
         self.store.save(self.binding)
 
+        # WeChat only shows the typing indicator for a few seconds; renew it
+        # until the turn ends. Failure is cosmetic and must never fail the turn.
+        typing = asyncio.create_task(self._keep_typing(from_))
         try:
             thread_id = await self._ensure_thread(from_, text)
             if thread_id is None:
@@ -237,15 +242,36 @@ class WeChatChannel:
         except Exception as exc:  # noqa: BLE001
             logger.exception("wechat turn failed for %s: %s", from_, exc)
             return "抱歉，这次分析出错了，请稍后再试。"
+        finally:
+            typing.cancel()
+            with suppress(asyncio.CancelledError):
+                await typing
+            await self._typing(from_, False)
 
         reply = (reply or "").strip()
         if not reply:
             return None
-        if len(reply) > _MAX_REPLY_CHARS:
-            reply = reply[: _MAX_REPLY_CHARS - 1].rstrip() + "…"
+        # No character truncation here. send_text splits the full answer into
+        # ≤MAX_MESSAGE_LENGTH UTF-8 byte chunks and sends them in order.
         self.binding.note("out", from_, reply)
         self.store.save(self.binding)
         return reply
+
+    async def _typing(self, peer: str, start: bool) -> None:
+        """Best-effort typing indicator. Never lets a cosmetic call fail a turn."""
+        if self._client is None:
+            return
+        try:
+            await self._client.send_typing(peer, start)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("wechat typing indicator failed: %s", exc)
+
+    async def _keep_typing(self, peer: str) -> None:
+        while True:
+            await self._typing(peer, True)
+            await asyncio.sleep(_TYPING_REFRESH_SEC)
 
     async def _ensure_thread(self, peer: str, first_query: str) -> str | None:
         entry = self.binding.peer(peer)
