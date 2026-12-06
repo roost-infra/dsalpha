@@ -95,8 +95,8 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
       - name: Upload artifact
         env:
-          HOST: ${{ secrets.DEPLOY_HOST }}
-          USER: ${{ secrets.DEPLOY_USER }}
+          HOST: 206.187.220.13
+          USER: root
         run: |
           scp -q -i ~/.ssh/deploy -o UserKnownHostsFile=~/.ssh/known_hosts \
             build/dslpha-web.tgz "$USER@$HOST:/tmp/dslpha-web-${{ github.sha }}.tgz"
@@ -104,8 +104,8 @@ jobs:
             build/dslpha-landing.tgz "$USER@$HOST:/tmp/dslpha-landing-${{ github.sha }}.tgz"
       - name: Deploy
         env:
-          HOST: ${{ secrets.DEPLOY_HOST }}
-          USER: ${{ secrets.DEPLOY_USER }}
+          HOST: 206.187.220.13
+          USER: root
           SHA: ${{ github.sha }}
           # Set the DEPLOY_LANDING_ROOT repository variable if nginx serves the
           # landing page somewhere other than the default below.

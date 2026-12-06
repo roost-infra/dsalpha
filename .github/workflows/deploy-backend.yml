@@ -104,24 +104,24 @@ jobs:
           printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
       - name: Login host to GHCR
         env:
-          HOST: ${{ secrets.DEPLOY_HOST }}
-          USER: ${{ secrets.DEPLOY_USER }}
+          HOST: 206.187.220.13
+          USER: root
           GHCR_TOKEN: ${{ github.token }}
         run: |
           ssh -i ~/.ssh/deploy -o UserKnownHostsFile=~/.ssh/known_hosts "$USER@$HOST" \
             "echo '$GHCR_TOKEN' | docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
       - name: Upload compose file
         env:
-          HOST: ${{ secrets.DEPLOY_HOST }}
-          USER: ${{ secrets.DEPLOY_USER }}
+          HOST: 206.187.220.13
+          USER: root
         run: |
           scp -q -i ~/.ssh/deploy -o UserKnownHostsFile=~/.ssh/known_hosts \
             deploy/docker-compose.backend.yml \
             "$USER@$HOST:/opt/langalpha/docker-compose.backend.yml"
       - name: Pull image and restart backend
         env:
-          HOST: ${{ secrets.DEPLOY_HOST }}
-          USER: ${{ secrets.DEPLOY_USER }}
+          HOST: 206.187.220.13
+          USER: root
           IMAGE_TAG: ${{ env.IMAGE }}:${{ github.sha }}
         run: |
           ssh -i ~/.ssh/deploy -o UserKnownHostsFile=~/.ssh/known_hosts "$USER@$HOST" "bash -s -- '$IMAGE_TAG'" <<'REMOTE'
