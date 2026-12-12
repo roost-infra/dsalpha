@@ -345,6 +345,7 @@ async def list_workspaces_behind_platform_secret(
                 LEFT JOIN workspaces w
                   ON w.computer_id = c.computer_id AND w.status <> 'deleted'
                 WHERE c.status = 'running'
+                  AND c.os_platform IS DISTINCT FROM 'macos'
                   AND c.provider_ref IS NOT NULL
                   AND COALESCE(c.platform_secret_version, 0) <> g.generation
                   AND (%(after)s::uuid IS NULL OR c.computer_id > %(after)s::uuid)

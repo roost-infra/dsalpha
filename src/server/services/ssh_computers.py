@@ -220,7 +220,10 @@ async def probe(
     """
     try:
         async with asyncio.timeout(PROBE_TIMEOUT_S):
+            from src.server.services.cloud_computers import platform_deployed
+
             return await ssh_provider.probe_ssh_target(
+                check_windows_desktop=platform_deployed("ssh", "windows"),
                 host=host,
                 port=port,
                 username=username,
@@ -260,6 +263,7 @@ def provider_config_for(
     tunnel_id: Optional[str] = None,
     helper: bool = False,
     os: str = "",
+    wsl_rdp: bool = False,
 ) -> Dict[str, Any]:
     """What a new ssh computer is built from. The key owner is always the caller.
 
@@ -279,6 +283,8 @@ def provider_config_for(
     }
     if os:
         config["os"] = os
+    if os == "Linux" and wsl_rdp and not helper:
+        config["wsl_rdp"] = True
     return config
 
 
@@ -634,6 +640,7 @@ async def plan_create(
             tunnel_id=spec.tunnel_id,
             helper=found.helper,
             os=found.os,
+            wsl_rdp=found.wsl_rdp,
         ),
         root_dir=root_dir,
         default_name=found.hostname or spec.host,

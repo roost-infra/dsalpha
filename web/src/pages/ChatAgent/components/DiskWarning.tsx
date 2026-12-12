@@ -144,7 +144,7 @@ export function DiskWarning({ computer, className }: DiskWarningProps) {
   const offer = offeredTiers(provider, tier);
   // The slot is the size the row holds, which the server counts.
   const quota = quotaForSpecChange(planQuota, normalizeTier(computer.resource_tier));
-  const managesSpec = providerManagesSpec(computer.kind);
+  const managesSpec = providerManagesSpec(computer.kind, computer.os_platform);
   const canGrow = managesSpec && diskUpgradeTier(tier, offer, quota) !== null;
   const planLimited =
     managesSpec && !canGrow && largerDiskTiers(tier, offer).some((id) => needsBiggerPlan(quota, id));

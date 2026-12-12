@@ -7,6 +7,7 @@ import re
 import shlex
 from datetime import datetime
 from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
@@ -17,12 +18,18 @@ from starlette.websockets import WebSocketDisconnect, WebSocketState
 from ptc_agent.core.sandbox.providers import provider_class
 from src.config.env import PUBLIC_APP_URL
 from src.config.settings import get_allowed_origins
-from src.server.app.computers import _computer_manager, _owned_computer, computer_desktop_transport
+from src.server.app.computers import (
+    _computer_manager,
+    _owned_computer,
+    computer_desktop_transport,
+)
 from src.server.database import desktop_sessions
 from src.server.database.session_lock import try_own_session_lock
 from src.server.dependencies.principal import CurrentPrincipal
 from src.server.services import desktop_gateway as gateway
 from src.server.services import desktop_leases as leases
+from src.server.services.cloud_computers import cloud_os_accessible
+from src.server.services.desktop_readiness import ComputerChanged, prepare
 from src.server.services.ssh_computers import ssh_info
 
 logger = logging.getLogger(__name__)
@@ -62,8 +69,10 @@ class DesktopSessionSummary(BaseModel):
     end_reason: str | None
 
 
-async def _running(computer_id: UUID, user: str) -> dict:
+async def _running(computer_id: UUID, user: str, *, ssh_access: bool = False) -> dict:
     row = await _owned_computer(str(computer_id), user)
+    if not (ssh_access and row["kind"] == "ssh") and not await cloud_os_accessible(row):
+        raise HTTPException(403, "This cloud computer is unavailable on your plan or deployment.")
     if row["status"] != "running" or not row.get("provider_ref"):
         raise HTTPException(409, "Wake this computer first.")
     return row
@@ -96,7 +105,12 @@ def _errors(message: str):
 
 async def _session(computer_id: UUID, user: str, role: leases.Role, *, takeover: bool):
     row = await _running(computer_id, user)
-    _transport(row)
+    transport = _transport(row)
+    if transport == "rdp-ssh":
+        if role != "control":
+            raise HTTPException(409, "Open a control session to sign in to Windows.")
+        # RDP authenticates inside the socket. It has no display to prewarm or share.
+        return await _grant(row, role, transport, takeover)
     with _errors("The desktop session store is unavailable."):
         if not takeover:
             await leases.viewer_generation(str(computer_id))
@@ -106,33 +120,23 @@ async def _session(computer_id: UUID, user: str, role: leases.Role, *, takeover:
                 raise HTTPException(409, "The desktop is starting. Try again shortly.")
             row = await _running(computer_id, user)
             transport = _transport(row)
-            if row["desktop_state"] != "ready":
-                await _set_state(row, "starting", transport)
             try:
-                async with (
-                    asyncio.timeout(43),
-                    _computer_manager().computer_runtime(row, str(row["provider_ref"])) as runtime,
-                ):
-                    await runtime.start_desktop()
-                    # A launch acknowledgement alone does not prove the display can render.
-                    await runtime.desktop_screenshot()
-            except Exception:
-                await desktop_sessions.set_desktop_state(row, "error", transport)
-                raise
-            await _set_state(row, "ready", transport)
+                await prepare(_computer_manager(), row, transport)
+            except ComputerChanged:
+                raise HTTPException(409, "The computer changed while opening its desktop.") from None
+    return await _grant(row, role, "screenshot" if role == "view" else transport, takeover)
+
+
+async def _grant(row, role: leases.Role, transport: str, takeover: bool):
+    computer_id = row["computer_id"]
     with _errors("The desktop session store is unavailable."):
         session, ticket = await leases.issue(
-            row, role, "screenshot" if role == "view" else transport, takeover=takeover,
+            row, role, transport, takeover=takeover,
         )
     return JSONResponse({
         "ticket": ticket, "session_id": session.session_id, "role": role,
         "transport": session.transport, "ws_url": f"/ws/v1/computers/{computer_id}/desktop",
     }, headers={"Cache-Control": "no-store"})
-
-
-async def _set_state(row: dict, state: str, transport: str) -> None:
-    if not await desktop_sessions.set_desktop_state(row, state, transport):
-        raise HTTPException(409, "The computer changed while opening its desktop.")
 
 
 @http.post("/{computer_id}/desktop/session")
@@ -164,7 +168,8 @@ async def end_desktop(computer_id: UUID, session_id: UUID, user: str = Depends(_
 @http.post("/{computer_id}/desktop/screenshot")
 async def screenshot(computer_id: UUID, user: str = Depends(_owner_session)):
     row = await _running(computer_id, user)
-    _transport(row)
+    if _transport(row) == "rdp-ssh":
+        raise HTTPException(409, "This desktop has no shared preview.")
     if row.get("desktop_state") != "ready":
         raise HTTPException(409, "Open the desktop to start a preview.")
     with _errors("The desktop preview is unavailable."):
@@ -187,7 +192,7 @@ async def screenshot(computer_id: UUID, user: str = Depends(_owner_session)):
 
 @http.get("/{computer_id}/ssh")
 async def ssh_connection(computer_id: UUID, user: str = Depends(_owner_session)):
-    row = await _running(computer_id, user)
+    row = await _running(computer_id, user, ssh_access=True)
     if not provider_class(row["kind"]).supports_ssh:
         raise HTTPException(409, "This provider does not offer SSH access.")
     own = ssh_info(row)
@@ -236,6 +241,10 @@ async def desktop_socket(ws: WebSocket, computer_id: UUID):
         session = await leases.redeem(str(computer_id), protocols[1])
         if not session:
             return await _deny(ws, 401)
+        if session.transport == "rdp-ssh":
+            site = urlsplit(origin)
+            if site.scheme != "https" and site.hostname not in {"localhost", "127.0.0.1", "::1"}:
+                raise leases.DesktopRevoked("secure_origin_required")
         row = await gateway.live_computer(session)
         await leases.check(session, renew=True)
         await gateway.serve(ws, _computer_manager(), row, session)

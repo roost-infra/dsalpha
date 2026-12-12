@@ -29,6 +29,7 @@ from src.server.app.status_stream import (
     status_event_stream,
 )
 from src.server.database.computer import (
+    MacAllocationInUse,
     computer_capacity_lock,
     get_computer,
     get_computers_for_user,
@@ -80,6 +81,7 @@ from src.server.services.computer_disk import (
     disk_from_row,
     storage_breakdown,
 )
+from src.server.services.cloud_computers import mac_assignment, offered_platforms, platform_deployed
 from src.server.services.computer_start_failure import (
     record_start_failure,
     start_failure_from_row,
@@ -208,6 +210,8 @@ async def _computer_action_errors(action: str, computer_id: str, *, spec: bool =
         ) from None
     except ComputerBusyError as e:
         raise HTTPException(status_code=409, detail=spec_refusal("busy", str(e))) from None
+    except MacAllocationInUse:
+        raise HTTPException(409, "This Mac allocation already has a computer.") from None
     except ComputerNameTaken as e:
         # Names the holder, so a client words it in its own language.
         raise HTTPException(
@@ -314,9 +318,27 @@ def _spec_in_progress() -> HTTPException:
 
 def computer_desktop_transport(computer: dict[str, Any]) -> str | None:
     kind = computer["kind"]
+    if (platform := computer.get("os_platform")) and not platform_deployed(kind, platform):
+        return None
+    if kind == "ssh":
+        settings = computer.get("provider_config") or {}
+        if (
+            platform == "windows"
+            and settings.get("os") == "Linux"
+            and settings.get("wsl_rdp") is True
+            and not settings.get("helper")
+        ):
+            return "rdp-ssh"
+        return None
     if kind == "docker" and not (computer.get("provider_config") or {}).get("desktop_enabled"):
         return None
-    return computer.get("desktop_transport") or next(iter(provider_class(kind).desktop_transports), None)
+    if kind == "daytona" and platform in ("macos", "windows"):
+        return "vnc-ws" if platform == "macos" else "screenshot"
+    transports = provider_class(kind).desktop_transports
+    saved = computer.get("desktop_transport")
+    if saved:
+        return saved if saved in transports else None
+    return next(iter(transports), None)
 
 
 def computer_to_response(
@@ -327,7 +349,7 @@ def computer_to_response(
     tunnels: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> ComputerResponse:
     """Withhold provider_ref from non-owners because it addresses a real billed machine."""
-    provider = provider_class(computer["kind"])
+    provider = provider_class(computer["kind"], computer.get("os_platform"))
     return ComputerResponse(
         computer_id=str(computer["computer_id"]),
         user_id=computer["user_id"],
@@ -478,8 +500,12 @@ async def create_computer(
             raise ProviderNotOffered("Provider not offered")
         provider = provider_class(kind)
         settings = sandbox.settings_for(kind)
-        if request.os_platform and request.os_platform not in provider.os_platforms:
+        if request.os_platform and request.os_platform not in await offered_platforms(kind, x_user_id):
             raise HTTPException(422, f"{kind} does not offer {request.os_platform} workspaces")
+        fixed_os = kind == "daytona" and request.os_platform in ("macos", "windows")
+        if fixed_os and (request.os_image or request.region or request.resource_tier != "standard"):
+            raise HTTPException(422, "This computer comes with a fixed image, region and size.")
+        assigned = mac_assignment(x_user_id) if fixed_os and request.os_platform == "macos" else None
         if request.region and request.region not in getattr(settings, "offered_regions", ()):
             raise HTTPException(422, "The region is not offered by this provider")
         if request.os_image and request.os_image not in _offered_images(settings):
@@ -502,7 +528,11 @@ async def create_computer(
                     x_user_id, request.ssh, settings=sandbox.settings_for(SSH_KIND)
                 )
             if request.os_platform:
-                actual = {"Linux": "linux", "Darwin": "macos"}.get(plan.provider_config.get("os"))
+                actual = {"Linux": "linux", "Darwin": "macos"}.get(
+                    plan.provider_config.get("os")
+                )
+                if request.os_platform == "windows" and actual == "linux" and plan.provider_config.get("wsl_rdp"):
+                    actual = "windows"
                 if actual != request.os_platform:
                     raise HTTPException(422, "The machine's operating system differs from the selection")
         if not request.files_backup and provider.recreatable:
@@ -525,6 +555,8 @@ async def create_computer(
                 await assert_spec_allowed(x_user_id, request.resource_tier)
                 await enforce_computer_limit(x_user_id)
             overrides = {}
+            if kind != SSH_KIND and request.os_platform in ("macos", "windows"):
+                overrides["os_platform"] = request.os_platform
             if region := request.region or getattr(settings, "target", None):
                 overrides["target"] = region
             if request.os_image:
@@ -532,6 +564,15 @@ async def create_computer(
             if kind == "docker" and settings.desktop_enabled:
                 overrides.update(desktop_enabled=True, image=settings.image)
             create_args = plan.create_kwargs() if plan is not None else {}
+            if assigned:
+                overrides.update(
+                    macos_sandbox_id=assigned.sandbox_id, macos_reservation_id=assigned.reservation_id,
+                    macos_computer_id=str(assigned.computer_id), target=assigned.region,
+                )
+                create_args.update(mac_assignment=assigned, root_dir="/Users/lume/workspace")
+            if fixed_os and request.os_platform == "windows":
+                overrides.update(windows_wsl_snapshot=settings.windows_wsl_snapshot,
+                                 windows_wsl_distro=settings.windows_wsl_distro)
             if overrides:
                 create_args["provider_config"] = overrides
             computer = await _computer_manager().create_computer_for_user(
@@ -544,7 +585,7 @@ async def create_computer(
                 # user's first, named machine is not primary and their first project
                 # mints a second one. The manager declines it for a machine it
                 # cannot rebuild, such as an owner's SSH machine.
-                is_primary=True,
+                is_primary=not fixed_os,
                 prepare=True,
                 files_backup=request.files_backup,
                 **create_args,
@@ -638,6 +679,16 @@ async def list_computer_providers(x_user_id: ReadUserId):
     for kind in kinds:
         provider = provider_class(kind)
         settings = sandbox.settings_for(kind)
+        platforms = await offered_platforms(kind, x_user_id)
+        transports = list(provider.desktop_transports)
+        if (kind == "docker" and not settings.desktop_enabled) or (kind == "ssh" and "windows" not in platforms):
+            transports = []
+        assigned = mac_assignment(x_user_id) if kind == "daytona" and "macos" in platforms else None
+        if kind == "daytona":
+            if assigned:
+                transports.append("vnc-ws")
+            if "windows" in platforms:
+                transports.append("screenshot")
         options.append(
             ComputerProviderOption(
                 kind=kind,
@@ -645,13 +696,12 @@ async def list_computer_providers(x_user_id: ReadUserId):
                 allowed=allowed[kind],
                 tiers=_tier_specs(settings.resource_tiers) if provider.recreatable else [],
                 default_name=provider.default_computer_name,
-                os_platforms=list(provider.os_platforms),
-                desktop_transports=(
-                    [] if kind == "docker" and not settings.desktop_enabled else list(provider.desktop_transports)
-                ),
+                os_platforms=platforms,
+                desktop_transports=transports,
                 supports_ssh=provider.supports_ssh,
                 supports_sleep=provider.supports_sleep,
-                requires_reservation=provider.requires_reservation,
+                requires_reservation=bool(assigned) or provider.requires_reservation,
+                macos_reservation={"region": assigned.region, "expires_at": assigned.expires_at} if assigned else None,
                 regions=list(getattr(settings, "offered_regions", ())),
                 os_images=_offered_images(settings),
             )

@@ -34,13 +34,23 @@ METERED_KINDS: tuple[str, ...] = ("daytona", "docker", "e2b")
 METRIC_KINDS: tuple[str, ...] = ("daytona", "e2b")
 
 
-def provider_class(kind: str) -> type[SandboxProvider]:
+def provider_class(kind: str, os_platform: str | None = None) -> type[SandboxProvider]:
     """The provider class for ``kind``, for facts a caller reads without
     building one (building a provider can set up its client).
 
     Raises:
         ValueError: If ``kind`` names no known provider.
     """
+    if kind == "daytona" and os_platform == "windows":
+        from ptc_agent.core.sandbox.providers.daytona_windows import (
+            DaytonaWindowsProvider,
+        )
+
+        return DaytonaWindowsProvider
+    if kind == "daytona" and os_platform == "macos":
+        from ptc_agent.core.sandbox.providers.daytona_macos import DaytonaMacProvider
+
+        return DaytonaMacProvider
     target = _PROVIDERS.get(kind) if isinstance(kind, str) else None
     if target is None:
         raise ValueError(f"Unknown sandbox provider: {kind!r}")
@@ -84,7 +94,9 @@ def build_provider(
     Raises:
         ValueError: If ``kind`` names no known provider.
     """
-    return provider_class(kind)(
+    selected = getattr(provider_config, "os_platform", None)
+    cls = provider_class(kind, selected) if selected in ("macos", "windows") else provider_class(kind)
+    return cls(
         provider_config,
         working_dir=working_dir,
         platform_secrets=platform_secrets,

@@ -127,6 +127,10 @@ class ProviderMixin:
         settings = self._provider_settings(
             computer["kind"], computer.get("provider_config")
         )
+        if computer["kind"] == "daytona" and computer.get("os_platform") in ("macos", "windows"):
+            # The reserved VM and the operator snapshot each have a fixed size.
+            # The accounting caller can use the provider's measured dimensions.
+            return None
         choice = resolve_tier(
             tier,
             default_tier=settings.default_tier,
@@ -202,6 +206,10 @@ class ProviderMixin:
             binding.kind,
             self._provider_settings(binding.kind, binding.provider_config),
         )
+        if binding.kind == "daytona" and (binding.provider_config or {}).get("os_platform") == "macos":
+            # The reserved Mac has no Daytona Linux egress secret substitution.
+            core_config.sandbox.platform_secrets = []
+            core_config.sandbox.daytona.host_unavailable_rebuild_after_minutes = 0
         root = binding.root_dir
         if root and root != core_config.filesystem.working_directory:
             from ptc_agent.config.core import FilesystemConfig

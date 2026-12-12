@@ -84,6 +84,18 @@ class TestDaytonaRuntime:
         )
 
     @pytest.mark.asyncio
+    async def test_screenshot_control_uses_toolbox_inputs(self, runtime, mock_sdk_sandbox):
+        desktop = mock_sdk_sandbox.computer_use
+        await runtime.desktop_click(102, 209, "right")
+        desktop.mouse.click.assert_awaited_once_with(102, 209, button="right", request_timeout=5)
+        await runtime.desktop_key("ArrowLeft", ["meta", "shift"])
+        desktop.keyboard.press.assert_awaited_with("left", modifiers=["cmd", "shift"], request_timeout=5)
+        await runtime.desktop_key(" ", [])
+        desktop.keyboard.press.assert_awaited_with("space", modifiers=[], request_timeout=5)
+        await runtime.desktop_type("财报")
+        desktop.keyboard.type.assert_awaited_once_with("财报", request_timeout=5)
+
+    @pytest.mark.asyncio
     async def test_exec_delegates(self, runtime, mock_sdk_sandbox):
         result = await runtime.exec("echo hello")
         mock_sdk_sandbox.process.exec.assert_called_once()

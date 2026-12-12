@@ -513,6 +513,7 @@ class InfrastructureConfig(BaseModel):
     )
 
     # Feature Flags
+    multi_os_cloud_computers_enabled: bool = False
     result_log_db_enabled: bool = Field(
         default=True, description="Enable result logging to database"
     )

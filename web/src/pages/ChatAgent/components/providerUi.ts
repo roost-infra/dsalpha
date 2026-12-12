@@ -33,8 +33,12 @@ const PROVIDER_UI: Partial<Record<string, ProviderUi>> = {
  * A machine the user brings is sized, powered and kept by them, so the app
  * offers no tier, spec change or always-on for it.
  */
-export function providerManagesSpec(kind: string): boolean {
-  return !providerUi(kind)?.ownMachine;
+export function isFixedDaytonaSpec(kind: string | null, platform?: string | null): boolean {
+  return kind === 'daytona' && (platform === 'macos' || platform === 'windows');
+}
+
+export function providerManagesSpec(kind: string, platform?: string | null): boolean {
+  return !providerUi(kind)?.ownMachine && !isFixedDaytonaSpec(kind, platform);
 }
 
 /**

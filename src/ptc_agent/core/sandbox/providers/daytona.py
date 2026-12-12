@@ -88,6 +88,7 @@ class DaytonaProvider(SandboxProvider):
     """Provider that manages sandboxes via the Daytona SDK."""
 
     label = "Daytona"
+    os_platforms = ("linux", "macos", "windows")
     desktop_transports = ("novnc",)
     supports_ssh = True
     platform_secret_namespace_env = DaytonaConfig.ENV_FIELDS["secret_namespace"]

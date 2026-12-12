@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
-import shlex
 import time
 import uuid
 from typing import TYPE_CHECKING
@@ -14,7 +13,11 @@ import structlog
 from daytona import DaytonaNotFoundError, SessionExecuteRequest
 
 from ptc_agent.core.sandbox.providers import _streams
-from ptc_agent.core.sandbox.providers._streams import FedStream, pid_marked, stream_pid_file
+from ptc_agent.core.sandbox.providers._streams import (
+    FedStream,
+    pid_marked,
+    stream_pid_file,
+)
 from ptc_agent.core.sandbox.runtime import ExecResult, StreamProcess
 
 if TYPE_CHECKING:
@@ -129,13 +132,10 @@ async def open_daytona_stream(runtime: DaytonaRuntime, command: str) -> StreamPr
     session_id = f"stream-{uuid.uuid4().hex[:12]}"
     await process.create_session(session_id)
     pid_file = stream_pid_file()
-    request = SessionExecuteRequest(
-        command=f"bash -c {shlex.quote(pid_marked(command, pid_file))}",
-        run_async=True,
-        suppress_input_echo=True,
-    )
     try:
-        response = await process.execute_session_command(session_id, request)
+        async with runtime.stream_command(pid_marked(command, pid_file)) as launch:
+            request = SessionExecuteRequest(command=launch, run_async=True, suppress_input_echo=True)
+            response = await process.execute_session_command(session_id, request)
     except BaseException:
         with contextlib.suppress(Exception):
             await process.delete_session(session_id)
@@ -286,7 +286,7 @@ class DaytonaStream(FedStream):
         """From ``/``: Daytona starts an exec in the sandbox's working
         directory, which code in the sandbox may have removed, and an exec
         whose directory is gone does not start."""
-        result = await self._process.exec(command, cwd="/", timeout=10)
+        result = await self._runtime.stream_signal(command)
         code = result.exit_code
         return ExecResult(stdout=result.result or "", stderr="", exit_code=-1 if code is None else code)
 

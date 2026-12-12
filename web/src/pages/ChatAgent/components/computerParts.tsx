@@ -200,7 +200,7 @@ export function SpecRow({ computer, onChangeSpec }: Pick<ComputerSpecRowsProps, 
   const specChange = activeSpecChange(computer);
   return (
     <>
-      {providerManagesSpec(computer.kind) && (
+      {providerManagesSpec(computer.kind, computer.os_platform) && (
         <div>
           <dt>{t('computer.card.spec', 'Spec')}</dt>
           <dd>

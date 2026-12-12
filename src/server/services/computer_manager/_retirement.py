@@ -52,7 +52,7 @@ def _owners_machine(computer: Dict[str, Any]) -> bool:
     user brings costs nothing here, and retiring it would drop its pinned host
     key, so its owner would have to add it again for their next workspace.
     """
-    return not provider_class(computer["kind"]).recreatable
+    return computer.get("os_platform") == "macos" or not provider_class(computer["kind"]).recreatable
 
 
 class RetirementMixin:

@@ -301,7 +301,7 @@ class WorkspaceMoveMixin:
             computer.get("root_dir") or DEFAULT_ROOT_DIR,
             back_up,
             lost,
-            owner_machine=not provider_class(computer["kind"]).recreatable,
+            owner_machine=computer.get("os_platform") == "macos" or not provider_class(computer["kind"]).recreatable,
         )
 
     async def _stage_from_backup(
@@ -678,7 +678,7 @@ class WorkspaceMoveMixin:
         """
         move_id = str(row["move_id"])
         kind = row.get("source_kind")
-        if kind and not provider_class(kind).recreatable:
+        if row.get("source_platform") == "macos" or (kind and not provider_class(kind).recreatable):
             # The owner's machine, where what the mirror left out (.git,
             # dependencies, large files) exists nowhere else; their computer's
             # removal leaves it there too.

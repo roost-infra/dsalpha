@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +156,16 @@ class CredentialedSandboxConfig(ResourceTieredConfig):
             )
 
 
+class MacOSBinding(BaseModel):
+    """One operator-assigned, persistent VM on an existing Daytona Mac reservation."""
+
+    sandbox_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    reservation_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
+    computer_id: str = Field(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+    expires_at: AwareDatetime
+    region: str = Field(min_length=1)
+
+
 class DaytonaConfig(CredentialedSandboxConfig):
     """Daytona sandbox configuration.
 
@@ -173,6 +183,22 @@ class DaytonaConfig(CredentialedSandboxConfig):
     base_url: str = "https://app.daytona.io/api"
     # Only targets offered by the operator may be selected on a new computer.
     offered_regions: tuple[str, ...] = ()
+    macos_bindings: dict[str, MacOSBinding] = Field(default_factory=dict)
+    os_platform: Literal["linux", "macos", "windows"] = "linux"
+    windows_wsl_snapshot: str | None = Field(default=None, min_length=1)
+    windows_wsl_distro: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    macos_sandbox_id: str | None = None
+    macos_reservation_id: str | None = None
+    macos_computer_id: str | None = None
+
+    @field_validator("macos_bindings")
+    @classmethod
+    def distinct_assigned_macs(cls, bindings: dict[str, MacOSBinding]) -> dict[str, MacOSBinding]:
+        if (len({item.sandbox_id for item in bindings.values()}) != len(bindings)
+                or len({item.computer_id for item in bindings.values()}) != len(bindings)):
+            raise ValueError("Each assigned Mac sandbox and computer must have one owner")
+        return bindings
+
     target: str | None = None
     auto_stop_interval: int = 3600  # 1 hour
     auto_archive_interval: int = 604800  # 7 days, keep stopped (fast restart) before cold storage
@@ -500,6 +526,7 @@ class SSHConfig(ResourceTieredConfig):
     # only the server sets, from the probe. Nothing connects by it: it tells
     # the agent a Mac's command line tools are not GNU's.
     os: str = ""
+    wsl_rdp: bool = False
     # The machine never stops on idle, so the server's idle reaper stops a
     # quiet one by this interval. Stopping only ends this computer's own
     # processes there; the machine keeps running.
@@ -550,6 +577,7 @@ class SSHConfig(ResourceTieredConfig):
         "tunnel",
         "helper",
         "os",
+        "wsl_rdp",
     )
 
     @field_validator("login_from")

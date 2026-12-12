@@ -3,6 +3,18 @@ import type { DesktopTransport } from '@/types/api';
 
 export type DesktopRole = 'view' | 'control';
 
+export interface RdpCredentials {
+  username: string;
+  password: string;
+  domain: string;
+  certificate_sha256: string;
+}
+
+export function secureRdpOrigin(location: Location) {
+  return location.protocol === 'https:' || (location.protocol === 'http:' &&
+    (location.hostname === 'localhost' || location.hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(location.hostname)));
+}
+
 export interface DesktopSession {
   session_id: string;
   ticket: string;

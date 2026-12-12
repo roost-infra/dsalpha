@@ -83,6 +83,59 @@ test('opens a desktop, releases its session, and links back through workspace fi
   await expect(page).toHaveURL(new RegExp(`${DESKTOP_ROUTE}\\?workspace=${WORKSPACE_ID}$`));
 });
 
+test('sends screenshot input only while controlling the remote computer', async ({ page }) => {
+  const messages = [];
+  const releases = [];
+  let frame;
+  await page.routeWebSocket(`**${WS_PATH}`, (socket) => {
+    socket.onMessage((message) => messages.push(JSON.parse(message)));
+    socket.send(frame);
+  });
+  await mockAPI(page, {
+    'GET /computers': { computers: [{ ...COMPUTER, name: 'Research Windows', os_platform: 'windows', desktop_transport: 'screenshot' }] },
+    [`POST /computers/${COMPUTER_ID}/desktop/session`]: async (route) => {
+      const { role } = route.request().postDataJSON();
+      await route.fulfill({ json: { role, transport: 'screenshot', ticket: 'test-ticket', session_id: role, ws_url: WS_PATH } });
+    },
+    [`DELETE /computers/${COMPUTER_ID}/desktop/session/*`]: async (route) => {
+      releases.push(route.request().url().split('/').pop());
+      await route.fulfill({ status: 204 });
+    },
+  });
+
+  await page.goto('/computers');
+  frame = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 160;
+    return canvas.toDataURL('image/jpeg').split(',')[1];
+  }), 'base64');
+  await page.getByRole('link', { name: 'Remote control' }).click();
+  const screen = page.getByRole('img', { name: 'Desktop of Research Windows' });
+  await page.getByRole('button', { name: 'Remote control' }).click();
+  await expect(screen).toBeVisible();
+  await expect.poll(() => screen.evaluate((img) => img.naturalWidth)).toBe(320);
+  const box = await screen.boundingBox();
+  await screen.click({ position: { x: Math.floor(box.width / 2), y: Math.floor(box.height / 2) } });
+  await page.keyboard.press('Control+a');
+  await page.getByRole('textbox', { name: 'Text to type on the remote computer' }).fill('研究');
+  await page.getByRole('button', { name: 'Send text' }).click();
+  await expect.poll(() => messages.length).toBe(3);
+  expect(messages[0].type).toBe('click');
+  expect(Math.abs(messages[0].x - 160)).toBeLessThanOrEqual(1);
+  expect(Math.abs(messages[0].y - 80)).toBeLessThanOrEqual(1);
+  expect(messages.slice(1)).toEqual([{ type: 'key', key: 'a', modifiers: ['ctrl'] }, { type: 'text', text: '研究' }]);
+
+  await page.getByRole('button', { name: 'Disconnect' }).click();
+  await page.getByRole('button', { name: 'View only' }).click();
+  await expect(screen).toBeVisible();
+  await screen.click();
+  await expect(page.getByRole('button', { name: 'Send text' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Disconnect' }).click();
+  await expect.poll(() => releases).toEqual(['control', 'view']);
+  expect(messages).toHaveLength(3);
+});
+
 test('shows recent desktop sessions on a stopped computer', async ({ page }) => {
   let reads = 0;
   await mockAPI(page, {
@@ -115,7 +168,11 @@ test('shows recent desktop sessions on a stopped computer', async ({ page }) => 
   await expect(page.getByRole('button', { name: 'Desktop history' })).toBeFocused();
 });
 
-test('reconnects a dropped RFB desktop with a new ticket and stops when access changes', async ({ page }) => {
+for (const transport of ['novnc', 'rdp-ssh']) test(transport === 'novnc'
+  ? 'reconnects a dropped RFB desktop with a new ticket and stops when access changes'
+  : 'sends Windows credentials before RFB and requires fresh credentials after a disconnect', async ({ page }) => {
+  const rdp = transport === 'rdp-ssh';
+  const fingerprint = 'ab'.repeat(32);
   const version = Buffer.from('RFB 003.008\n');
   const name = Buffer.from('Test desktop');
   // RFB ServerInit: 2x2 framebuffer, 32 bpp with 24-bit RGB, then its name.
@@ -126,9 +183,14 @@ test('reconnects a dropped RFB desktop with a new ticket and stops when access c
   const reconnectReady = new Promise((resolve) => { allowReconnect = resolve; });
   await page.routeWebSocket(`**${WS_PATH}`, (socket) => {
     sockets.push(socket);
-    let step = 0;
+    let step = rdp ? -1 : 0;
     socket.onMessage((message) => {
       switch (step++) {
+        case -1:
+          expect(typeof message).toBe('string');
+          expect(JSON.parse(message)).toEqual({ username: 'test-user', password: 'test-password', domain: 'TEST', certificate_sha256: fingerprint });
+          socket.send(version);
+          break;
         case 0:
           expect(message).toEqual(version);
           socket.send(Buffer.from([1, 1])); // One security type, None.
@@ -142,16 +204,16 @@ test('reconnects a dropped RFB desktop with a new ticket and stops when access c
           break;
       }
     });
-    socket.send(version);
+    if (!rdp) socket.send(version);
   });
 
   await mockAPI(page, {
-    'GET /computers': { computers: [COMPUTER] },
+    'GET /computers': { computers: [rdp ? { ...COMPUTER, os_platform: 'windows', kind: 'ssh', desktop_transport: transport } : COMPUTER] },
     [`POST /computers/${COMPUTER_ID}/desktop/session`]: async (route) => {
       expect(route.request().postDataJSON()).toEqual({ role: 'control' });
       grants += 1;
       if (grants === 2) await reconnectReady;
-      await route.fulfill({ json: { role: 'control', transport: 'novnc', ticket: `test-ticket-${grants}`, session_id: `${SESSION_ID}-${grants}`, ws_url: WS_PATH } });
+      await route.fulfill({ json: { role: 'control', transport, ticket: `test-ticket-${grants}`, session_id: `${SESSION_ID}-${grants}`, ws_url: WS_PATH } });
     },
     [`DELETE /computers/${COMPUTER_ID}/desktop/session/*`]: (route) => route.fulfill({ status: 204 }),
   });
@@ -167,9 +229,25 @@ test('reconnects a dropped RFB desktop with a new ticket and stops when access c
       if (descriptor && !Object.hasOwn(prototype, key)) Object.defineProperty(prototype, key, descriptor);
     }
   });
-  await page.getByRole('button', { name: 'Take control' }).click();
+  if (rdp) {
+    await expect(page.getByRole('button', { name: 'View only' })).toHaveCount(0);
+    await page.getByLabel('Windows username').fill('test-user');
+    await page.getByLabel('Windows password').fill('test-password');
+    await page.getByLabel('Windows domain').fill('TEST');
+    await expect(page.getByRole('button', { name: 'Connect to Windows' })).toBeDisabled();
+    await page.getByLabel('RDP certificate SHA-256 fingerprint').fill(fingerprint.match(/../g).join(':'));
+    await page.getByRole('button', { name: 'Connect to Windows' }).click();
+  } else {
+    await page.getByRole('button', { name: 'Take control' }).click();
+  }
   await expect(page.locator('canvas')).toBeVisible();
   await sockets[0].close({ code: 1011 });
+  if (rdp) {
+    await expect(page.getByLabel('Windows password')).toHaveValue('');
+    await expect(page.getByRole('button', { name: 'Connect to Windows' })).toBeDisabled();
+    expect(grants).toBe(1);
+    return;
+  }
   await expect(page.getByText('Connection interrupted. Reconnecting…')).toBeVisible();
   allowReconnect();
   await expect.poll(() => grants).toBe(2);

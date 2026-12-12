@@ -2,7 +2,9 @@
 
 import asyncio
 import base64
+import shlex
 from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 import structlog
@@ -197,6 +199,13 @@ class DaytonaRuntime(SandboxRuntime):
     async def open_stream(self, command: str) -> StreamProcess:
         return await open_daytona_stream(self, command)
 
+    @asynccontextmanager
+    async def stream_command(self, command: str):
+        yield f"bash -c {shlex.quote(command)}"
+
+    async def stream_signal(self, command: str):
+        return await self._sandbox.process.exec(command, cwd="/", timeout=10)
+
     # -- File I/O --
 
     async def upload_file(self, content: bytes, dest_path: str) -> None:
@@ -333,6 +342,21 @@ class DaytonaRuntime(SandboxRuntime):
         if not frame.screenshot:
             raise RuntimeError("Daytona returned an empty desktop screenshot")
         return base64.b64decode(frame.screenshot, validate=True)
+
+    async def desktop_click(self, x: int, y: int, button: str = "left") -> None:
+        await self._sandbox.computer_use.mouse.click(x, y, button=button, request_timeout=5)
+
+    async def desktop_key(self, key: str, modifiers: list[str]) -> None:
+        # KeyboardEvent.key uses ArrowLeft and a literal space, whereas the
+        # toolbox takes 'left' and 'space'. Text (including IME) goes via type().
+        sdk_key = "space" if key == " " else key.lower().removeprefix("arrow")
+        sdk_modifiers = ["cmd" if modifier == "meta" else modifier for modifier in modifiers]
+        await self._sandbox.computer_use.keyboard.press(
+            sdk_key, modifiers=sdk_modifiers, request_timeout=5,
+        )
+
+    async def desktop_type(self, text: str) -> None:
+        await self._sandbox.computer_use.keyboard.type(text, request_timeout=5)
 
     async def desktop_preview(self) -> PreviewInfo:
         # A port-specific credential expires just after the gateway handshake.

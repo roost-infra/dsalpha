@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Route, Routes } from 'react-router';
@@ -64,6 +64,10 @@ function renderPage(computers: Computer[], providers: ComputerProviderOption[] =
 
 const fullscreenDescriptor = Object.getOwnPropertyDescriptor(document, 'fullscreenElement');
 const exitDescriptor = Object.getOwnPropertyDescriptor(document, 'exitFullscreen');
+
+// The first click tests fullscreen handoff. Compiling the lazy dialog host
+// on that click can consume Testing Library's entire one-second query wait.
+beforeAll(async () => { await import('@/pages/ChatAgent/components/ComputersDialogHost'); });
 
 beforeEach(() => {
   runAuthResets();

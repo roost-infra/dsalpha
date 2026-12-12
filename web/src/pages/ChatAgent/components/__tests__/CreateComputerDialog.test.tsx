@@ -82,9 +82,10 @@ beforeEach(() => {
   mockQuota.mockResolvedValue(OPEN_QUOTA);
 });
 
-it('filters hosted providers by OS and sends the matching region', async () => {
+it.each(['macos', 'windows'])('keeps Linux size, region and image out of fixed %s machines', async (platform) => {
   mockProviders.mockResolvedValue({ providers: [
-    { ...DAYTONA, os_platforms: ['linux', 'macos'], regions: ['us-west'], os_images: ['managed-image'] },
+    { ...DAYTONA, os_platforms: ['linux', platform], regions: ['us-west'], os_images: ['managed-image'],
+      macos_reservation: { region: 'apple-region', expires_at: '2028-11-30T00:00:00Z' } },
     { ...E2B, os_platforms: ['linux'] },
     { ...SSH, os_platforms: ['linux', 'macos'] },
   ] });
@@ -92,15 +93,20 @@ it('filters hosted providers by OS and sends the matching region', async () => {
   const onSubmit = open();
   await screen.findByRole('radiogroup', { name: 'Operating system' });
   expect(radio('E2B')).toBeEnabled();
-  expect(screen.queryByRole('radio', { name: 'Windows' })).not.toBeInTheDocument();
-
-  await user.click(radio('macOS'));
-  expect(screen.queryByRole('radio', { name: /^E2B/ })).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText('Region'), 'us-west');
   await user.selectOptions(screen.getByLabelText('System image'), 'managed-image');
+  await user.click(radio('Large'));
+  await user.click(radio(platform === 'macos' ? 'macOS' : 'Windows'));
+  expect(screen.queryByRole('radio', { name: /^E2B/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('radiogroup', { name: 'Computer spec' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  if (platform === 'macos') {
+    expect(screen.getByText('apple-region')).toBeVisible();
+    expect(screen.getByText('Reservation expires')).toBeVisible();
+  }
   await user.click(screen.getByRole('button', { name: 'Create computer' }));
   expect(onSubmit).toHaveBeenCalledWith({
-    kind: 'daytona', os_platform: 'macos', os_image: 'managed-image', region: 'us-west', resource_tier: 'standard',
+    kind: 'daytona', os_platform: platform, resource_tier: 'standard',
   });
 });
 

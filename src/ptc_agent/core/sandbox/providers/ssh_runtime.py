@@ -931,6 +931,15 @@ class SSHRuntime(ExecSessionRuntime):
                     entries.append(_entry(name))
         return entries
 
+    @contextlib.asynccontextmanager
+    async def rdp_desktop(self, credentials):
+        """Keep the paired SSH link active for precisely one desktop lease."""
+        from ptc_agent.core.sandbox.providers._rdp_stream import rdp_stream
+
+        link = await self._ensure_running()
+        async with link.in_use(), rdp_stream(link.conn, credentials) as stream:
+            yield stream
+
     # -- Preview URLs --
 
     async def get_preview_url(self, port: int, expires_in: int = 3600) -> PreviewInfo:

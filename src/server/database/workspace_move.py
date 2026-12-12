@@ -156,7 +156,7 @@ async def claim_workspace_move(
             )
             await cur.execute(
                 f"""
-                SELECT computer_id, kind FROM computers
+                SELECT computer_id, kind, os_platform FROM computers
                 WHERE computer_id = %(target)s AND user_id = %(user_id)s
                   AND {_TAKES_A_WORKSPACE}
                 FOR SHARE
@@ -189,7 +189,7 @@ async def claim_workspace_move(
                 raise MoveRefused("same_computer")
             if computer is None:
                 raise MoveRefused("target_unavailable")
-            if make_primary and not may_be_primary(computer["kind"]):
+            if make_primary and (computer.get("os_platform") in ("macos", "windows") or not may_be_primary(computer["kind"])):
                 raise MoveRefused("not_primary")
             if from_backup:
                 await _check_left_for_backup(cur, workspace, may_be_left)
@@ -234,11 +234,11 @@ async def _check_left_for_backup(
     from nothing it would read as moved while its files stayed behind.
     """
     await cur.execute(
-        "SELECT kind FROM computers WHERE computer_id = %s",
+        "SELECT kind, os_platform FROM computers WHERE computer_id = %s",
         (workspace["computer_id"],),
     )
     source = await cur.fetchone()
-    if source is None or not may_be_left(source["kind"]):
+    if source is None or not (source.get("os_platform") == "macos" or may_be_left(source["kind"])):
         raise MoveRefused("not_movable")
     await cur.execute(
         "SELECT EXISTS (SELECT 1 FROM workspace_files WHERE workspace_id = %s) AS held",
@@ -703,7 +703,7 @@ async def set_primary_computer(
     ) as cur:
         await cur.execute(
             f"""
-            SELECT computer_id, kind,
+            SELECT computer_id, kind, os_platform,
                    ({_TAKES_A_WORKSPACE}) AS takes_workspaces
             FROM computers
             WHERE user_id = %(user_id)s AND (computer_id = %(target)s OR is_primary)
@@ -719,7 +719,7 @@ async def set_primary_computer(
         )
         if target is None or not target["takes_workspaces"]:
             raise MoveRefused("target_unavailable")
-        if not may_be_primary(target["kind"]):
+        if target.get("os_platform") in ("macos", "windows") or not may_be_primary(target["kind"]):
             raise MoveRefused("not_primary")
         await cur.execute(
             "SELECT computer_id FROM workspaces WHERE workspace_id = %s FOR UPDATE",
@@ -794,7 +794,7 @@ async def list_moves_with_leftovers(limit: int = 50) -> List[Dict[str, Any]]:
             """
             SELECT * FROM (
                 SELECT m.move_id, m.source_computer_id, m.leftovers_path, m.finished_at,
-                    c.kind AS source_kind, c.root_dir AS source_root_dir,
+                    c.kind AS source_kind, c.os_platform AS source_platform, c.root_dir AS source_root_dir,
                     CASE
                         WHEN c.computer_id IS NULL OR c.status = 'deleted'
                             THEN 'source_gone'

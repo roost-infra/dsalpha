@@ -22,6 +22,7 @@ import type { Computer } from '@/types/api';
 
 import { useBrowserHere } from '../hooks/useBrowserHere';
 import { useComputerProviders, useComputerStorage } from '../hooks/useComputers';
+import { PLATFORM_NAMES } from '../utils/computerPlatform';
 import type { ThisMac } from '../hooks/useRemoteControl';
 import { isComputerPreparing, isComputerStatusTransitional, takesWorkspaces } from '../utils/computerStatus';
 import { BrowserQualitySetting } from './BrowserQualitySetting';
@@ -232,10 +233,10 @@ function MachineFacts({ computer, onChangeSpec }: { computer: Computer; onChange
     add('cores', t('computer.machine.cores', 'Cores'), ssh.cores ? String(ssh.cores) : null);
     add('memory', t('computer.machine.memory', 'Memory'), ssh.memory_bytes ? gb(Math.round(ssh.memory_bytes / 2 ** 30)) : null);
   } else {
-    const spec = data?.providers
+    const spec = providerManagesSpec(computer.kind, computer.os_platform) ? data?.providers
       .find((p) => p.kind === computer.kind)
-      ?.tiers?.find((s) => s.tier === effectiveTier(computer));
-    add('system', t('computer.machine.system', 'System'), 'Linux');
+      ?.tiers?.find((s) => s.tier === effectiveTier(computer)) : undefined;
+    add('system', t('computer.machine.system', 'System'), PLATFORM_NAMES[computer.os_platform ?? 'linux']);
     add('processor', t('computer.machine.processor', 'Processor'), spec && t('workspace.tierFact.cpu', '{{count}} vCPU', { count: spec.cpu }));
     add('memory', t('computer.machine.memory', 'Memory'), spec && gb(spec.memory_gib));
   }

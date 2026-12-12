@@ -458,6 +458,7 @@ async def plan_reconnect(
             tunnel_id=machine.tunnel_id,
             helper=found.helper,
             os=found.os or config.get("os") or "",
+            wsl_rdp=found.wsl_rdp,
         ),
         tunnel_id=machine.tunnel_id,
         take_over=owner,
